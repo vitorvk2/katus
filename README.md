@@ -5,9 +5,10 @@ goes: a small local model, a larger local model, OpenRouter, Claude Code, Codex 
 Antigravity (`agy`). Cheap work stays on the Mac; expensive agents only run when the
 request needs them.
 
-This repository currently holds **phase 1**: the engine and its CLI. The SwiftUI app
-(quick panel, voice, live view of running agents) comes next and talks to the same
-engine.
+The repository has two parts that talk over a Unix socket:
+
+- **Engine and CLI** (`Sources/`, Swift package): routing, agents, storage, the `katus` command.
+- **App** (`App/`, SwiftUI): quick panel, voice, the main window with every job, and the routing log.
 
 ## How a request is routed
 
@@ -50,6 +51,28 @@ katus status
 
 Code requests run in the current git repository (or `-C <dir>`); everything else runs in
 a private folder per job.
+
+## The app
+
+- **Quick panel**: tap ⌃⌥Space anywhere to type, hold it to talk (transcribed on this Mac by the
+  same Gemma model that routes). It picks up the frontmost app, selected text, the browser tab
+  and the Finder selection as removable context, and shows the route and the answer as it streams.
+- **Main window**: new jobs (⌘N), every job as a timeline (route, tools, replies), an inspector with
+  the capsule, working folder, agent sessions and usage, and a routing log where any decision can
+  be corrected in one click.
+- **Elsewhere**: menu bar item, Services menu ("Send to Katus"), `katus://ask?text=...&send=1`,
+  and an "Ask Katus" shortcut for Shortcuts and Siri.
+
+Build it with Xcode 27 (the project is generated from `App/project.yml`):
+
+```sh
+brew install xcodegen
+cd App && xcodegen generate && open Katus.xcodeproj
+```
+
+Selected text and window titles need Accessibility permission (Settings > Context > Allow access).
+Set your team under Signing & Capabilities so macOS keeps the microphone and Accessibility
+permissions across builds.
 
 ## Install
 
