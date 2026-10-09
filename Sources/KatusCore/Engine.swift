@@ -1,0 +1,448 @@
+import Foundation
+
+/// What a client asks the engine to run.
+public struct Submission: Codable, Sendable {
+    public var text: String
+    public var jobID: String
+    /// New jobs start from zero context; continuing loads the job's sessions or capsule.
+    public var isNew: Bool
+    public var destination: Destination?
+    public var isPrivate: Bool
+    public var cwd: String?
+
+    public init(text: String, jobID: String, isNew: Bool, destination: Destination? = nil, isPrivate: Bool = false, cwd: String? = nil) {
+        self.text = text
+        self.jobID = jobID
+        self.isNew = isNew
+        self.destination = destination
+        self.isPrivate = isPrivate
+        self.cwd = cwd
+    }
+}
+
+public struct EngineStatus: Codable, Sendable {
+    public var version: String
+    public var startedAt: Date
+    public var omlxOnline: Bool
+    public var omlxModels: [String]
+    public var gatekeeperModel: String
+    public var running: [String]
+    public var agents: [String: Bool]
+    public var openRouter: Bool
+}
+
+/// Caps how many CLI agents run at once; each one is a heavy process.
+actor Limiter {
+    private var available: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(_ slots: Int) { available = max(1, slots) }
+
+    func acquire() async {
+        if available > 0 {
+            available -= 1
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            available += 1
+        } else {
+            waiters.removeFirst().resume()
+        }
+    }
+}
+
+/// The 24/7 core: routes each request, runs the chosen agent, records everything
+/// and keeps the job capsule up to date.
+public actor Engine {
+    public static let version = "0.1.0"
+
+    public nonisolated let config: Config
+    public nonisolated let store: Store
+    public nonisolated let hub = EventHub()
+    private let router: Router
+    private let capsules: CapsuleWriter
+    private let agents: [Destination: any Agent]
+    private let limiter: Limiter
+    private let omlx: OpenAIClient
+    private let openRouterKey: String?
+    private let startedAt = Date()
+    private var runs: [String: Task<Void, Never>] = [:]
+
+    public init(config: Config, store: Store) throws {
+        guard let omlxURL = URL(string: config.omlx.url), let openRouterURL = URL(string: config.openrouterURL) else {
+            throw KatusError("invalid model endpoint URL in config.json")
+        }
+        let omlx = OpenAIClient(baseURL: omlxURL, apiKey: SystemEnv.omlxKey(config))
+        let openRouterKey = SystemEnv.openRouterKey()
+        let openRouter = OpenAIClient(baseURL: openRouterURL, apiKey: openRouterKey, extraHeaders: ["X-Title": "Katus"])
+        self.config = config
+        self.store = store
+        self.omlx = omlx
+        self.openRouterKey = openRouterKey
+        self.agents = [
+            .local: HTTPAgent(destination: .local, client: omlx, defaultModel: config.models.local),
+            .heavy: HTTPAgent(destination: .heavy, client: omlx, defaultModel: config.models.heavy),
+            .openrouter: HTTPAgent(destination: .openrouter, client: openRouter, defaultModel: config.models.openrouter),
+            .claude: ClaudeAgent(binary: config.binaryPath(config.claude), extraArguments: config.claude.arguments),
+            .codex: CodexAgent(binary: config.binaryPath(config.codex), extraArguments: config.codex.arguments),
+            .agy: AgyAgent(binary: config.binaryPath(config.agy), extraArguments: config.agy.arguments),
+        ]
+        self.router = Router(routing: config.routing,
+                             gatekeeper: Gatekeeper(client: omlx, model: config.models.gatekeeper),
+                             openRouterAvailable: openRouterKey != nil)
+        self.capsules = CapsuleWriter(client: omlx, model: config.models.local)
+        self.limiter = Limiter(config.maxConcurrentAgents)
+    }
+
+    /// Loads the gatekeeper so the first request does not pay the model load.
+    public func warmUp() async {
+        _ = try? await omlx.complete(model: config.models.gatekeeper,
+                                     messages: [ChatMessage(role: "user", content: "ok")], maxTokens: 1, timeout: 120)
+    }
+
+    // MARK: Public API
+
+    public func submit(_ submission: Submission) async throws -> Job {
+        guard runs[submission.jobID] == nil else { throw KatusError("job \(submission.jobID) is still running") }
+        var job: Job
+        if submission.isNew {
+            job = Job(id: submission.jobID, title: Job.placeholderTitle(Rules.analyze(submission.text).text),
+                      isPrivate: submission.isPrivate, cwd: submission.cwd)
+        } else {
+            guard let existing = try store.job(submission.jobID) else { throw KatusError("job \(submission.jobID) not found") }
+            job = existing
+            job.status = .running
+            job.isPrivate = job.isPrivate || submission.isPrivate
+            if let cwd = submission.cwd { job.cwd = cwd }
+            job.updatedAt = .now
+        }
+        try store.save(job)
+        await record(Event(jobID: job.id, kind: .status, text: JobStatus.running.rawValue))
+        let snapshot = job
+        runs[job.id] = Task { await self.runTurn(snapshot, submission) }
+        return job
+    }
+
+    @discardableResult
+    public func cancel(_ jobID: String) -> Bool {
+        guard let run = runs[jobID] else { return false }
+        run.cancel()
+        return true
+    }
+
+    public func status() async -> EngineStatus {
+        let models = try? await omlx.models()
+        let fm = FileManager.default
+        return EngineStatus(
+            version: Self.version,
+            startedAt: startedAt,
+            omlxOnline: models != nil,
+            omlxModels: models ?? [],
+            gatekeeperModel: config.models.gatekeeper,
+            running: Array(runs.keys),
+            agents: [
+                "claude": fm.isExecutableFile(atPath: config.binaryPath(config.claude)),
+                "codex": fm.isExecutableFile(atPath: config.binaryPath(config.codex)),
+                "agy": fm.isExecutableFile(atPath: config.binaryPath(config.agy)),
+            ],
+            openRouter: openRouterKey != nil
+        )
+    }
+
+    // MARK: Turn
+
+    private func runTurn(_ start: Job, _ submission: Submission) async {
+        var analysis = Rules.analyze(submission.text)
+        if let forced = submission.destination { analysis.forced = forced }
+        let jobID = start.id
+        let isPrivate = start.isPrivate || analysis.isPrivate
+        if isPrivate != start.isPrivate { update(jobID) { $0.isPrivate = true } }
+        await record(Event(jobID: jobID, kind: .input, text: analysis.text,
+                           data: .object(["tokens": .number(Double(analysis.tokens))])))
+
+        let continuing = submission.isNew ? nil : start
+        let corrections = (try? store.corrections()) ?? []
+        let route = await router.route(analysis, privateJob: isPrivate, continuing: continuing, corrections: corrections)
+        if submission.isNew, let title = route.title, !title.isEmpty { update(jobID) { $0.title = title } }
+        await recordDecision(jobID: jobID, input: analysis.text, route: route)
+
+        var status = JobStatus.done
+        var reply = ""
+        var handledBy = route.destination
+        do {
+            if route.destination == .conductor {
+                (reply, handledBy) = try await conduct(jobID: jobID, text: analysis.text)
+            } else {
+                (reply, handledBy) = try await runAgent(route.destination, jobID: jobID, prompt: analysis.text,
+                                                        continuing: !submission.isNew)
+            }
+        } catch {
+            if Task.isCancelled || error is CancellationError {
+                status = .cancelled
+                await record(Event(jobID: jobID, kind: .warning, text: "cancelled"))
+            } else {
+                status = .failed
+                await record(Event(jobID: jobID, kind: .error, text: error.localizedDescription))
+            }
+        }
+        update(jobID) {
+            $0.status = status
+            if status == .done { $0.lastDestination = handledBy }
+        }
+        runs[jobID] = nil
+        await record(Event(jobID: jobID, kind: .status, text: status.rawValue))
+        if status == .done {
+            let request = analysis.text
+            Task { await self.refreshCapsule(jobID: jobID, request: request, reply: reply, destination: handledBy) }
+        }
+    }
+
+    // MARK: Agents
+
+    private func fallback(for destination: Destination) -> (Destination, String?)? {
+        switch destination {
+        case .claude: (.agy, config.models.claudeViaAgy)
+        case .codex: (.claude, nil)
+        case .agy: (.claude, nil)
+        case .openrouter: (.local, nil)
+        default: nil
+        }
+    }
+
+    private func runAgent(
+        _ destination: Destination,
+        jobID: String,
+        prompt: String,
+        continuing: Bool,
+        resume: String? = nil,
+        model: String? = nil,
+        allowFallback: Bool = true
+    ) async throws -> (String, Destination) {
+        guard let agent = agents[destination], let job = try store.job(jobID) else {
+            throw KatusError("no agent for \(destination.rawValue)")
+        }
+        let session = resume ?? (continuing ? (try? store.session(jobID: jobID, destination: destination)) ?? nil : nil)
+        var system = config.profile
+        var history: [ChatMessage] = []
+        if continuing && session == nil {
+            // Another agent had this job: hand over the capsule (and recent turns for chat models).
+            if let capsule = job.capsule { system += "\n\nContext of this job so far:\n" + capsule }
+            if !destination.isCLI {
+                for turn in ((try? store.turns(of: jobID)) ?? []).suffix(3) {
+                    history.append(ChatMessage(role: "user", content: CapsuleWriter.clip(turn.input, 6000)))
+                    history.append(ChatMessage(role: "assistant", content: CapsuleWriter.clip(turn.reply, 6000)))
+                }
+            }
+        }
+        let request = AgentRequest(prompt: prompt, system: system, cwd: try workingDirectory(job), session: session,
+                                   model: model ?? config.model(for: destination), history: history)
+        do {
+            let result = try await gated(destination) {
+                try await self.consume(agent.run(request), jobID: jobID, destination: destination)
+            }
+            return (result.reply, destination)
+        } catch let error as AgentError where error.rateLimited && allowFallback {
+            guard let (next, nextModel) = fallback(for: destination) else { throw error }
+            await record(Event(jobID: jobID, kind: .warning, destination: destination,
+                               text: "\(destination.rawValue) hit a rate limit, retrying on \(next.rawValue)"))
+            return try await runAgent(next, jobID: jobID, prompt: prompt, continuing: continuing,
+                                      model: nextModel, allowFallback: false)
+        }
+    }
+
+    private func gated<T: Sendable>(_ destination: Destination, _ body: () async throws -> T) async throws -> T {
+        guard destination.isCLI else { return try await body() }
+        await limiter.acquire()
+        do {
+            let value = try await body()
+            await limiter.release()
+            return value
+        } catch {
+            await limiter.release()
+            throw error
+        }
+    }
+
+    private struct AgentResult: Sendable {
+        var reply: String
+        var structured: JSONValue?
+    }
+
+    private func consume(
+        _ stream: AsyncThrowingStream<AgentEvent, Error>,
+        jobID: String,
+        destination: Destination,
+        recordReply: Bool = true
+    ) async throws -> AgentResult {
+        var result: AgentResult?
+        for try await event in stream {
+            switch event {
+            case .session(let id):
+                try? store.saveSession(jobID: jobID, destination: destination, session: id)
+                await record(Event(jobID: jobID, kind: .session, destination: destination, text: id))
+            case .text(let text):
+                // Streamed deltas are live-only; the final reply is what gets stored.
+                await hub.publish(Event(jobID: jobID, kind: .text, destination: destination, text: text))
+            case .tool(let name, let detail):
+                await record(Event(jobID: jobID, kind: .tool, destination: destination, text: name,
+                                   data: .object(["detail": .string(detail)])))
+            case .usage(let input, let output, let cost):
+                var data: [String: JSONValue] = ["input": .number(Double(input)), "output": .number(Double(output))]
+                if let cost { data["costUSD"] = .number(cost) }
+                await record(Event(jobID: jobID, kind: .usage, destination: destination, data: .object(data)))
+            case .warning(let text):
+                await record(Event(jobID: jobID, kind: .warning, destination: destination, text: text))
+            case .done(let reply, let structured):
+                result = AgentResult(reply: reply, structured: structured)
+            }
+        }
+        try Task.checkCancellation()
+        guard let result else { throw AgentError(message: "\(destination.rawValue) ended without a reply") }
+        if recordReply {
+            await record(Event(jobID: jobID, kind: .reply, destination: destination, text: result.reply))
+        }
+        return result
+    }
+
+    // MARK: Conductor
+
+    static let conductorInstructions = """
+    You are the conductor of Katus, a personal agent orchestrator. Before doing anything, decide who should handle the user's request. Do not use tools in this step.
+    You may delegate to:
+    - local: small local model, simple text work.
+    - heavy: larger local model, for private content.
+    - codex: coding work inside a repository.
+    - agy: web research, news, long documents, images.
+    - openrouter: general knowledge with no personal data.
+    Choose "execute" when you are the best fit (writing, analysis, planning, Notion or Obsidian, multi-step work). Then "brief" is a one-line plan, never the answer itself.
+    Choose "delegate" otherwise. Then "brief" must be a complete, self-contained instruction for that agent that keeps every important detail of the request.
+    "title" has up to 6 words in the request's language.
+    """
+
+    static let conductorSchema: String = {
+        let delegates: [JSONValue] = [Destination.local, .heavy, .codex, .agy, .openrouter].map { .string($0.rawValue) }
+        let schema: JSONValue = .object([
+            "type": .string("object"),
+            "properties": .object([
+                "action": .object(["type": .string("string"), "enum": .array([.string("execute"), .string("delegate")])]),
+                "destination": .object(["type": .string("string"), "enum": .array(delegates)]),
+                "brief": .object(["type": .string("string")]),
+                "title": .object(["type": .string("string")]),
+                "reason": .object(["type": .string("string")]),
+            ]),
+            "required": .array(["action", "destination", "brief", "title", "reason"].map { .string($0) }),
+            "additionalProperties": .bool(false),
+        ])
+        return schema.compactText
+    }()
+
+    /// Stage 2: Claude reads the whole request, then either keeps it (resuming the
+    /// same session, so the large input is already in context) or writes a brief
+    /// for another agent.
+    private func conduct(jobID: String, text: String) async throws -> (String, Destination) {
+        let folder = Paths.jobFolder(jobID)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let inputFile = folder.appending(path: "input-\(Int(Date().timeIntervalSince1970)).md")
+        try text.write(to: inputFile, atomically: true, encoding: .utf8)
+
+        guard let job = try store.job(jobID), let claude = agents[.claude] else { throw KatusError("job \(jobID) vanished") }
+        let request = AgentRequest(prompt: text, system: config.profile + "\n\n" + Self.conductorInstructions,
+                                   cwd: try workingDirectory(job), model: config.models.conductor,
+                                   jsonSchema: Self.conductorSchema, noTools: true)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let planned = try await gated(.claude) {
+            try await self.consume(claude.run(request), jobID: jobID, destination: .claude, recordReply: false)
+        }
+        let latency = (clock.now - start).milliseconds
+        guard let plan = planned.structured, let action = plan["action"]?.string else {
+            throw KatusError("the conductor returned no plan")
+        }
+        if let title = plan["title"]?.string, !title.isEmpty {
+            update(jobID) { if $0.title == Job.placeholderTitle(text) { $0.title = title } }
+        }
+        let reason = plan["reason"]?.string ?? ""
+        let target = plan["destination"]?.string.flatMap(Destination.init(rawValue:))
+
+        if action == "delegate", let target, target != .claude, target != .conductor {
+            await recordDecision(jobID: jobID, input: text, route: Route(
+                destination: target, stage: .conductor, confidence: nil, reason: reason, latencyMs: latency))
+            var prompt = plan["brief"]?.string ?? text
+            if target.isCLI {
+                prompt += "\n\nThe full original request is saved at: \(inputFile.path)"
+            } else if Rules.estimateTokens(text) < 24_000 {
+                prompt += "\n\nOriginal request:\n\(text)"
+            }
+            return try await runAgent(target, jobID: jobID, prompt: prompt, continuing: false)
+        }
+
+        await recordDecision(jobID: jobID, input: text, route: Route(
+            destination: .claude, stage: .conductor, confidence: nil, reason: reason, latencyMs: latency))
+        let session = try? store.session(jobID: jobID, destination: .claude)
+        return try await runAgent(.claude, jobID: jobID, prompt: "Decision: you handle this yourself. Go ahead with the request.",
+                                  continuing: true, resume: session ?? nil)
+    }
+
+    // MARK: Capsule
+
+    private func refreshCapsule(jobID: String, request: String, reply: String, destination: Destination) async {
+        guard let job = try? store.job(jobID) else { return }
+        do {
+            let (title, capsule) = try await capsules.update(previous: job.capsule, request: request,
+                                                             reply: reply, destination: destination)
+            update(jobID) {
+                $0.capsule = capsule
+                if $0.title == Job.placeholderTitle(request), !title.isEmpty { $0.title = title }
+            }
+            await record(Event(jobID: jobID, kind: .capsule, text: capsule))
+        } catch {
+            Log.warn("capsule for \(jobID) not updated: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: Helpers
+
+    private func workingDirectory(_ job: Job) throws -> URL {
+        if let cwd = job.cwd { return URL(fileURLWithPath: cwd, isDirectory: true) }
+        let folder = Paths.jobFolder(job.id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// Reloads the job before changing it, so concurrent writers never clobber each other.
+    private func update(_ jobID: String, _ change: (inout Job) -> Void) {
+        guard var job = try? store.job(jobID) else { return }
+        change(&job)
+        job.updatedAt = .now
+        do { try store.save(job) } catch { Log.error("could not save job \(jobID): \(error.localizedDescription)") }
+    }
+
+    @discardableResult
+    private func record(_ event: Event) async -> Event {
+        let saved: Event
+        do {
+            saved = try store.insert(event)
+        } catch {
+            Log.error("could not store event: \(error.localizedDescription)")
+            saved = event
+        }
+        await hub.publish(saved)
+        return saved
+    }
+
+    private func recordDecision(jobID: String, input: String, route: Route) async {
+        let decision = (try? store.insert(Decision(jobID: jobID, input: input, stage: route.stage, destination: route.destination,
+                                                   confidence: route.confidence, reason: route.reason, latencyMs: route.latencyMs)))
+        var data: [String: JSONValue] = [
+            "stage": .string(route.stage.rawValue),
+            "latencyMs": .number(Double(route.latencyMs)),
+        ]
+        if let confidence = route.confidence { data["confidence"] = .number(confidence) }
+        if let id = decision?.id { data["decisionID"] = .number(Double(id)) }
+        await record(Event(jobID: jobID, kind: .decision, destination: route.destination, text: route.reason, data: .object(data)))
+    }
+}
