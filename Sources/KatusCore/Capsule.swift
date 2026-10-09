@@ -13,7 +13,8 @@ public struct CapsuleWriter: Sendable {
 
     static let instructions = """
     You maintain the capsule of a job: a living summary used to hand context from one AI agent to another. \
-    Update the capsule with the latest turn. Use short bullet points under these headings: Goal, Decisions, Current state, Files and resources, Open items. \
+    Update the capsule with the latest turn. Format it as Markdown: one bullet per heading, in this order, each starting with the heading in bold \
+    (- **Goal:** ..., - **Decisions:** ..., - **Current state:** ..., - **Files and resources:** ..., - **Open items:** ...). Skip headings with nothing to say. \
     At most 200 words. Never invent facts. Write in the same language as the request. \
     Also return a title of up to 6 words for the whole job.
     """
