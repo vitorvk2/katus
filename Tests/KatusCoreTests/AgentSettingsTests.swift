@@ -39,4 +39,11 @@ import Testing
         let names = Gatekeeper.schema(available: [.local, .codex])["properties"]?["destination"]?["enum"]?.array?.compactMap(\.string)
         #expect(names == ["local", "codex"])
     }
+
+    @Test func olderSettingsFilesKeepTheirSwitches() throws {
+        let old = Data(#"{"claude": false, "codex": true, "agy": true, "openrouter": false}"#.utf8)
+        let settings = try JSONDecoder().decode(AgentSettings.self, from: old)
+        #expect(!settings.claude && !settings.openrouter)
+        #expect(settings.gatekeeper == .apple && settings.transcription == .apple)
+    }
 }

@@ -30,6 +30,7 @@ public struct EngineStatus: Codable, Sendable {
     public var agents: [String: Bool]
     public var openRouter: Bool
     public var memory: MemoryStats?
+    public var appleIntelligence: Bool?
 }
 
 /// Caps how many CLI agents run at once; each one is a heavy process.
@@ -177,8 +178,28 @@ public actor Engine {
         return job
     }
 
-    /// Transcribes speech locally, biased towards the user's vocabulary.
+    /// Transcribes speech on this Mac with the model chosen in Settings, falling back to the other one.
     public func transcribe(wav: Data) async throws -> String {
+        let order: [OnDeviceModel] = agentSettings.transcription == .apple ? [.apple, .gemma] : [.gemma, .apple]
+        var failure: Error = KatusError("no transcriber is available")
+        for model in order {
+            do {
+                switch model {
+                case .apple:
+                    return try await AppleTranscriber(vocabulary: config.vocabulary).transcribe(wav: wav)
+                case .gemma:
+                    return try await transcribeWithGemma(wav: wav)
+                }
+            } catch {
+                Log.warn("\(model.rawValue) transcription failed: \(error.localizedDescription)")
+                failure = error
+            }
+        }
+        throw failure
+    }
+
+    /// Gemma 4 E2B takes audio directly and follows the vocabulary hint.
+    private func transcribeWithGemma(wav: Data) async throws -> String {
         let instructions = """
         Transcribe exactly what is spoken. The speaker usually talks in Brazilian Portuguese and may mix in English terms. \
         Reply with the transcription only. Words that may appear: \(config.vocabulary.joined(separator: ", ")).
@@ -209,7 +230,8 @@ public actor Engine {
                 "agy": fm.isExecutableFile(atPath: config.binaryPath(config.agy)),
             ],
             openRouter: openRouterKey != nil,
-            memory: await memory.stats()
+            memory: await memory.stats(),
+            appleIntelligence: AppleGatekeeper.isAvailable
         )
     }
 
@@ -227,7 +249,7 @@ public actor Engine {
         let continuing = submission.isNew ? nil : start
         let corrections = (try? store.corrections()) ?? []
         let route = await router.route(analysis, privateJob: isPrivate, continuing: continuing, corrections: corrections,
-                                       available: available)
+                                       available: available, gatekeeperModel: agentSettings.gatekeeper)
         if submission.isNew, let title = route.title, !title.isEmpty { update(jobID) { $0.title = title } }
         await recordDecision(jobID: jobID, input: analysis.text, route: route)
 
@@ -526,6 +548,7 @@ public actor Engine {
             "latencyMs": .number(Double(route.latencyMs)),
         ]
         if let confidence = route.confidence { data["confidence"] = .number(confidence) }
+        if let model = route.model { data["model"] = .string(model.rawValue) }
         if let id = decision?.id { data["decisionID"] = .number(Double(id)) }
         await record(Event(jobID: jobID, kind: .decision, destination: route.destination, text: route.reason, data: .object(data)))
     }

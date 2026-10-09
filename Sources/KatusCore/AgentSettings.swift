@@ -1,13 +1,33 @@
 import Foundation
 
-/// Which cloud agents the user allows. The local models are always on.
+/// Which on-device model does a job: Apple's (fast, built into macOS) or Gemma on oMLX (more accurate).
+public enum OnDeviceModel: String, Codable, CaseIterable, Sendable {
+    case apple
+    case gemma
+}
+
+/// Which cloud agents the user allows, and which on-device model routes and transcribes.
+/// The local models are always on.
 public struct AgentSettings: Codable, Sendable, Equatable {
     public var claude = true
     public var codex = true
     public var agy = true
     public var openrouter = true
+    public var gatekeeper: OnDeviceModel = .apple
+    public var transcription: OnDeviceModel = .apple
 
     public init() {}
+
+    /// Keys missing from an older settings file keep their defaults.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        claude = try c.decodeIfPresent(Bool.self, forKey: .claude) ?? true
+        codex = try c.decodeIfPresent(Bool.self, forKey: .codex) ?? true
+        agy = try c.decodeIfPresent(Bool.self, forKey: .agy) ?? true
+        openrouter = try c.decodeIfPresent(Bool.self, forKey: .openrouter) ?? true
+        gatekeeper = try c.decodeIfPresent(OnDeviceModel.self, forKey: .gatekeeper) ?? .apple
+        transcription = try c.decodeIfPresent(OnDeviceModel.self, forKey: .transcription) ?? .apple
+    }
 
     /// The conductor is Claude, so it follows Claude's switch.
     public func isEnabled(_ destination: Destination) -> Bool {

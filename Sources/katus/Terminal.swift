@@ -32,6 +32,7 @@ enum Terminal {
         let data = event.data
         var parts = ["→ \(event.destination?.rawValue ?? "?")"]
         if let stage = data?["stage"]?.string { parts.append(stage) }
+        if let model = data?["model"]?.string { parts.append(model) }
         if let confidence = data?["confidence"]?.double { parts.append(String(format: "%.2f", confidence)) }
         if let ms = data?["latencyMs"]?.int { parts.append("\(ms) ms") }
         var line = parts.joined(separator: " · ")

@@ -7,6 +7,8 @@ public struct Route: Sendable, Equatable {
     public var reason: String
     public var title: String?
     public var latencyMs: Int
+    /// Which on-device model made a gatekeeper decision.
+    public var model: OnDeviceModel?
 }
 
 /// Runs stage 0 (rules) and stage 1 (gatekeeper). Stage 2, the conductor,
@@ -14,10 +16,38 @@ public struct Route: Sendable, Equatable {
 public struct Router: Sendable {
     let routing: Config.Routing
     let gatekeeper: Gatekeeper
+    let appleGatekeeper: AppleGatekeeper
 
-    public init(routing: Config.Routing, gatekeeper: Gatekeeper) {
+    /// Apple's on-device model has a 4k-token window, shared with the instructions.
+    static let appleTokenLimit = 2500
+
+    public init(routing: Config.Routing, gatekeeper: Gatekeeper, appleGatekeeper: AppleGatekeeper = AppleGatekeeper()) {
         self.routing = routing
         self.gatekeeper = gatekeeper
+        self.appleGatekeeper = appleGatekeeper
+    }
+
+    /// Asks the preferred on-device model, falling back to the other one.
+    private func verdict(_ analysis: RuleAnalysis, continuing: Job?, corrections: [Decision],
+                         available: Set<Destination>, preferred: OnDeviceModel) async throws -> (GatekeeperVerdict, OnDeviceModel) {
+        var order: [OnDeviceModel] = preferred == .apple ? [.apple, .gemma] : [.gemma, .apple]
+        if analysis.tokens > Self.appleTokenLimit { order.removeAll { $0 == .apple } }
+        var failure: Error = KatusError("no gatekeeper model is available")
+        for model in order {
+            do {
+                switch model {
+                case .apple:
+                    return (try await appleGatekeeper.decide(analysis.text, continuing: continuing, corrections: corrections,
+                                                             available: available), .apple)
+                case .gemma:
+                    return (try await gatekeeper.decide(analysis.text, continuing: continuing, corrections: corrections,
+                                                        available: available), .gemma)
+                }
+            } catch {
+                failure = error
+            }
+        }
+        throw failure
     }
 
     /// Closest available stand-in for a destination that is turned off or not configured.
@@ -39,7 +69,8 @@ public struct Router: Sendable {
         privateJob: Bool,
         continuing: Job?,
         corrections: [Decision],
-        available: Set<Destination> = Set(Destination.allCases)
+        available: Set<Destination> = Set(Destination.allCases),
+        gatekeeperModel: OnDeviceModel = .gemma
     ) async -> Route {
         let clock = ContinuousClock()
         let start = clock.now
@@ -72,10 +103,11 @@ public struct Router: Sendable {
         }
 
         do {
-            let verdict = try await gatekeeper.decide(analysis.text, continuing: continuing, corrections: corrections,
-                                                      available: available)
+            let (verdict, model) = try await verdict(analysis, continuing: continuing, corrections: corrections,
+                                                     available: available, preferred: gatekeeperModel)
             var destination = verdict.destination
             var reasons: [String] = []
+            if model != gatekeeperModel { reasons.append("\(gatekeeperModel.rawValue) gatekeeper unavailable") }
             if isPrivate && destination.isCloud {
                 destination = (destination == .openrouter) ? .local : .heavy
                 reasons.append("private job stays local")
@@ -92,7 +124,7 @@ public struct Router: Sendable {
                 destination = stand
             }
             return Route(destination: destination, stage: .gatekeeper, confidence: verdict.confidence,
-                         reason: reasons.joined(separator: ", "), title: verdict.title, latencyMs: elapsed())
+                         reason: reasons.joined(separator: ", "), title: verdict.title, latencyMs: elapsed(), model: model)
         } catch {
             // Without the gatekeeper, private work still stays on the Mac; the rest goes to the conductor.
             let preferred: Destination = isPrivate ? .heavy : .conductor
