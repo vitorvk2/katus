@@ -237,6 +237,22 @@ final class AppModel {
         }
     }
 
+    /// Opens the oMLX app, which starts its server, then checks again once it had time to come up.
+    func openOMLX() {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "app.omlx") else {
+            actionError = "oMLX is not installed. Get it at omlx.app or turn off local models."
+            return
+        }
+        NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
+        Task {
+            for delay in [3, 8, 15] {
+                try? await Task.sleep(for: .seconds(delay))
+                await refresh()
+                if status?.omlxOnline == true { return }
+            }
+        }
+    }
+
     /// Saves the key in the engine; an empty key removes it.
     func setOpenRouterKey(_ key: String) async throws {
         var request = Request(op: .setOpenRouterKey)

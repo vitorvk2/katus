@@ -15,8 +15,8 @@ struct EngineSettings: View {
                     }
                 }
                 if let status = model.status {
-                    LabeledContent("Local models", value: status.omlxOnline ? "oMLX online" : "oMLX offline")
-                    LabeledContent("Gatekeeper", value: status.gatekeeperModel)
+                    LabeledContent("Local models", value: status.localModels == false ? "Off" : (status.omlxOnline ? "oMLX online" : "oMLX offline"))
+                    LabeledContent("Gatekeeper", value: status.gatekeeper == .apple ? OnDeviceModel.apple.displayName : status.gatekeeperModel)
                     if let memory = status.memory {
                         LabeledContent("Memory", value: "\(memory.notes) entries, \(memory.embedded) of \(memory.chunks) sections embedded")
                     }
