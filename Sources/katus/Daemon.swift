@@ -31,6 +31,10 @@ enum LaunchAgent {
     static var installedBinary: URL { Paths.home.appending(path: ".local/bin/katus") }
     static var domain: String { "gui/\(getuid())" }
 
+    static var isLoaded: Bool {
+        launchctl(["print", "\(domain)/\(label)"]) == 0
+    }
+
     @discardableResult
     static func launchctl(_ arguments: [String]) -> Int32 {
         let p = Process()
@@ -77,7 +81,17 @@ struct Install: ParsableCommand {
         try data.write(to: LaunchAgent.plist)
 
         LaunchAgent.launchctl(["bootout", "\(LaunchAgent.domain)/\(LaunchAgent.label)"])
-        let code = LaunchAgent.launchctl(["bootstrap", LaunchAgent.domain, LaunchAgent.plist.path])
+        // bootout returns before the old job is gone; bootstrapping too early fails with EIO (5).
+        var code: Int32 = -1
+        for _ in 0..<20 {
+            if LaunchAgent.isLoaded {
+                usleep(250_000)
+                continue
+            }
+            code = LaunchAgent.launchctl(["bootstrap", LaunchAgent.domain, LaunchAgent.plist.path])
+            if code == 0 { break }
+            usleep(250_000)
+        }
         guard code == 0 else { throw KatusError("launchctl bootstrap failed with code \(code)") }
         print("Installed \(target.path) and started \(LaunchAgent.label).")
         print("Config: \(Paths.config.path)")
