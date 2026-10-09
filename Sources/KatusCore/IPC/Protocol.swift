@@ -22,6 +22,14 @@ public enum Operation: String, Codable, Sendable {
     case settings
     case updateAgents
     case setOpenRouterKey
+    /// Held open until the user answers (used by the permission tool).
+    case askApproval
+    case approvals
+    case answerApproval
+    case changes
+    case merge
+    case pullRequest
+    case discard
 }
 
 public struct Request: Codable, Sendable {
@@ -53,6 +61,8 @@ public struct Request: Codable, Sendable {
     public var agents: AgentSettings?
     /// OpenRouter key for `setOpenRouterKey`; empty removes it.
     public var secret: String?
+    public var approvalID: String?
+    public var answer: ApprovalAnswer?
 
     public init(op: Operation) { self.op = op }
 }
@@ -79,6 +89,9 @@ public struct Response: Codable, Sendable {
     public var knowledge: [Knowledge]?
     public var memory: MemoryStats?
     public var settings: SettingsInfo?
+    public var approvals: [Approval]?
+    public var answer: ApprovalAnswer?
+    public var changes: Changes?
 
     public init(kind: ResponseKind) { self.kind = kind }
 

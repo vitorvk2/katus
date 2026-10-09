@@ -157,6 +157,43 @@ public final class EngineServer: @unchecked Sendable {
             r.text = try await engine.transcribe(wav: wav)
             try connection.send(r)
 
+        case .askApproval:
+            guard let jobID = request.jobID, let tool = request.title else { throw KatusError("askApproval needs jobID and title") }
+            var r = Response(kind: .ok)
+            r.answer = await engine.askApproval(jobID: jobID, destination: request.destination ?? .claude, tool: tool,
+                                                detail: request.content ?? "", reason: request.text)
+            try connection.send(r)
+
+        case .approvals:
+            var r = Response(kind: .ok)
+            r.approvals = await engine.pendingApprovals()
+            try connection.send(r)
+
+        case .answerApproval:
+            guard let id = request.approvalID, let answer = request.answer else {
+                throw KatusError("answerApproval needs approvalID and answer")
+            }
+            guard await engine.answerApproval(id, with: answer) else { throw KatusError("That request was already answered.") }
+            try connection.send(Response(kind: .ok))
+
+        case .changes:
+            var r = Response(kind: .ok)
+            r.changes = try await engine.changes(try resolve(request.jobID))
+            try connection.send(r)
+
+        case .merge:
+            try await engine.merge(try resolve(request.jobID), message: request.text)
+            try connection.send(Response(kind: .ok))
+
+        case .pullRequest:
+            var r = Response(kind: .ok)
+            r.text = try await engine.pullRequest(try resolve(request.jobID), title: request.title, body: request.content)
+            try connection.send(r)
+
+        case .discard:
+            try await engine.discard(try resolve(request.jobID))
+            try connection.send(Response(kind: .ok))
+
         case .subscribe:
             let (token, stream) = await engine.hub.subscribe(jobID: request.jobID)
             defer { Task { await engine.hub.unsubscribe(token) } }

@@ -37,9 +37,11 @@ import Testing
         #expect(Job.placeholderTitle(String(repeating: "x", count: 100)).count == 60)
     }
 
-    @Test func codexResumeTranslatesSandbox() {
-        #expect(CodexAgent.resumeArguments(["--sandbox", "workspace-write"]) == ["-c", "sandbox_mode=\"workspace-write\""])
-        #expect(CodexAgent.resumeArguments([]) == [])
+    @Test func codexSettingsKeepTheExecFlags() {
+        let settings = CodexSettings(["--sandbox", "read-only", "-a", "untrusted", "-c", "model_reasoning_effort=\"low\"", "--skip-git-repo-check"])
+        #expect(settings.sandbox == "read-only" && settings.approvalPolicy == "untrusted")
+        #expect(settings.overrides == ["-c", "model_reasoning_effort=\"low\""])
+        #expect(CodexSettings([]).approvalPolicy == "on-request")
     }
 
     @Test func configMergesUserValuesOverDefaults() throws {

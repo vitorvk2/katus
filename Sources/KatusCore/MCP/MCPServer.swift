@@ -5,6 +5,8 @@ import Foundation
 public final class MCPServer: @unchecked Sendable {
     /// Set by the engine when it launches an agent, so tools know which job they serve.
     private let jobID = ProcessInfo.processInfo.environment["KATUS_JOB_ID"].flatMap { $0.isEmpty ? nil : $0 }
+    /// Set for Claude, which sends its permission requests to `permission_prompt`.
+    private let servesPermissions = ProcessInfo.processInfo.environment["KATUS_PERMISSION_TOOL"] == "1"
     private let output = FileHandle.standardOutput
     private let writeLock = NSLock()
 
@@ -15,7 +17,8 @@ public final class MCPServer: @unchecked Sendable {
         do {
             for try await line in input.stream {
                 guard let message = JSONValue.parse(line) else { continue }
-                if let response = await handle(message) { send(response) }
+                // A permission request can wait minutes for the user; other calls must not queue behind it.
+                Task { if let response = await self.handle(message) { self.send(response) } }
             }
         } catch {
             Log.error("mcp input closed: \(error.localizedDescription)")
@@ -46,7 +49,7 @@ public final class MCPServer: @unchecked Sendable {
         case "ping":
             return reply(.object([:]))
         case "tools/list":
-            return reply(.object(["tools": .array(Self.tools)]))
+            return reply(.object(["tools": .array(Self.tools + (servesPermissions ? [Self.permissionTool] : []))]))
         case "tools/call":
             let name = message["params"]?["name"]?.string ?? ""
             let arguments = message["params"]?["arguments"] ?? .object([:])
@@ -112,8 +115,33 @@ public final class MCPServer: @unchecked Sendable {
         ]),
     ]
 
+    /// Claude Code calls this (via `--permission-prompt-tool`) when a tool needs permission.
+    static let permissionTool: JSONValue = .object([
+        "name": .string("permission_prompt"),
+        "description": .string("Used by Katus to ask the user for permission. Do not call it yourself."),
+        "inputSchema": schema([
+            "tool_name": .object(["type": .string("string")]),
+            "input": .object(["type": .string("object")]),
+            "tool_use_id": .object(["type": .string("string")]),
+        ], required: ["tool_name", "input"]),
+    ])
+
     private func call(_ name: String, _ arguments: JSONValue) async throws -> String {
         switch name {
+        case "permission_prompt":
+            let input = arguments["input"] ?? .object([:])
+            guard let jobID else {
+                return Self.permissionReply(allow: false, input: input, message: "Not running inside a Katus job.")
+            }
+            var request = Request(op: .askApproval)
+            request.jobID = jobID
+            request.destination = .claude
+            request.title = arguments["tool_name"]?.string ?? "tool"
+            request.content = describeRequest(input)
+            let answer = try await engine(request).answer ?? .deny
+            let message = answer == .expired ? "Nobody answered the permission request in time." : "The user denied this."
+            return Self.permissionReply(allow: answer.allows, input: input, message: message)
+
         case "memory_search":
             guard let query = arguments["query"]?.string, !query.isEmpty else { throw KatusError("query is required") }
             var request = Request(op: .memorySearch)
@@ -174,6 +202,14 @@ public final class MCPServer: @unchecked Sendable {
         default:
             throw KatusError("unknown tool \(name)")
         }
+    }
+
+    /// The answer format Claude Code expects from a permission prompt tool.
+    static func permissionReply(allow: Bool, input: JSONValue, message: String) -> String {
+        let reply: JSONValue = allow
+            ? .object(["behavior": .string("allow"), "updatedInput": input])
+            : .object(["behavior": .string("deny"), "message": .string(message)])
+        return reply.compactText
     }
 
     private func engine(_ request: Request) async throws -> Response {

@@ -79,6 +79,8 @@ public actor Engine {
     private var agentSettings: AgentSettings
     private let startedAt = Date()
     private var runs: [String: Task<Void, Never>] = [:]
+    private let worktrees: Worktrees
+    private let approvals = ApprovalBroker()
 
     public init(config: Config, store: Store) throws {
         guard let omlxURL = URL(string: config.omlx.url), let openRouterURL = URL(string: config.openrouterURL) else {
@@ -103,6 +105,7 @@ public actor Engine {
         self.router = Router(routing: config.routing, gatekeeper: Gatekeeper(client: omlx, model: config.models.gatekeeper))
         self.capsules = CapsuleWriter(client: omlx, model: config.models.local)
         self.limiter = Limiter(config.maxConcurrentAgents)
+        self.worktrees = Worktrees(root: config.worktreeRoot)
         self.memory = try MemoryService(config: config.memory, store: store, indexPath: Paths.base.appending(path: "memory.sqlite"),
                                         client: omlx, embeddingModel: config.models.embedding, writerModel: config.models.local)
     }
@@ -227,9 +230,12 @@ public actor Engine {
     }
 
     @discardableResult
-    public func cancel(_ jobID: String) -> Bool {
+    public func cancel(_ jobID: String) async -> Bool {
         guard let run = runs[jobID] else { return false }
         run.cancel()
+        for approval in await approvals.expireAll(jobID: jobID) {
+            await recordApproval(approval, state: ApprovalAnswer.expired.rawValue)
+        }
         return true
     }
 
@@ -281,6 +287,7 @@ public actor Engine {
         var reply = ""
         var handledBy = route.destination
         do {
+            if route.destination.isCLI { try await prepareWorktree(jobID) }
             if route.destination == .conductor {
                 (reply, handledBy) = try await conduct(jobID: jobID, text: analysis.text)
             } else {
@@ -296,6 +303,8 @@ public actor Engine {
                 await record(Event(jobID: jobID, kind: .error, text: error.localizedDescription))
             }
         }
+        // A stopped turn still reports what it changed; git runs outside the cancelled task.
+        await Task { await self.settleWorktree(jobID) }.value
         update(jobID) {
             $0.status = status
             if status == .done { $0.lastDestination = handledBy }
@@ -347,7 +356,9 @@ public actor Engine {
         continuing: Bool,
         resume: String? = nil,
         model: String? = nil,
-        allowFallback: Bool = true
+        allowFallback: Bool = true,
+        parent: String? = nil,
+        role: RunRole = .agent
     ) async throws -> (String, Destination) {
         guard let agent = agent(for: destination), let job = try store.job(jobID) else {
             throw KatusError("no agent for \(destination.rawValue)")
@@ -366,16 +377,28 @@ public actor Engine {
             }
         }
         // Claude and Codex get the memory tools per run; agy only takes MCP servers globally.
-        var tools: MemoryTools?
+        // Claude's permission requests come back through the same server.
+        var tools: KatusTools?
         if destination == .claude || destination == .codex, let binary = katusBinary {
-            tools = MemoryTools(binary: binary, jobID: jobID)
+            tools = KatusTools(binary: binary, jobID: jobID, askPermission: destination == .claude)
             system += "\n\n" + Self.memoryInstructions
         }
+        if let worktree = job.worktree, destination.isCLI {
+            system += "\n\n" + Self.worktreeInstructions(worktree)
+        }
+        let resolvedModel = model ?? config.model(for: destination)
+        let approve: Approver = { tool, detail, reason in
+            await self.askApproval(jobID: jobID, destination: destination, tool: tool, detail: detail, reason: reason)
+        }
         let request = AgentRequest(prompt: prompt, system: system, cwd: try workingDirectory(job), session: session,
-                                   model: model ?? config.model(for: destination), history: history, memory: tools)
+                                   model: resolvedModel, history: history, tools: tools, approve: approve)
+        let run = Job.newID()
         do {
-            let result = try await gated(destination) {
-                try await self.consume(agent.run(request), jobID: jobID, destination: destination)
+            let result = try await tracked(run, jobID: jobID, destination: destination, role: role, parent: parent,
+                                           model: resolvedModel) {
+                try await gated(destination) {
+                    try await self.consume(agent.run(request), jobID: jobID, destination: destination)
+                }
             }
             return (result.reply, destination)
         } catch let error as AgentError where error.rateLimited && allowFallback {
@@ -383,7 +406,35 @@ public actor Engine {
             await record(Event(jobID: jobID, kind: .warning, destination: destination,
                                text: "\(destination.rawValue) hit a rate limit, retrying on \(next.rawValue)"))
             return try await runAgent(next, jobID: jobID, prompt: prompt, continuing: continuing,
-                                      model: nextModel, allowFallback: false)
+                                      model: nextModel, allowFallback: false, parent: run, role: .retry)
+        }
+    }
+
+    /// Records when an agent run starts and ends, so the Desk can draw it.
+    private func tracked<T: Sendable>(
+        _ run: String,
+        jobID: String,
+        destination: Destination,
+        role: RunRole,
+        parent: String?,
+        model: String?,
+        _ body: () async throws -> T
+    ) async throws -> T {
+        var data: [String: JSONValue] = ["run": .string(run), "role": .string(role.rawValue)]
+        if let parent { data["parent"] = .string(parent) }
+        if let model { data["model"] = .string(model) }
+        func mark(_ state: String) async {
+            data["state"] = .string(state)
+            await record(Event(jobID: jobID, kind: .run, destination: destination, data: .object(data)))
+        }
+        await mark("started")
+        do {
+            let value = try await body()
+            await mark("done")
+            return value
+        } catch {
+            await mark(Task.isCancelled || error is CancellationError ? "cancelled" : "failed")
+            throw error
         }
     }
 
@@ -491,8 +542,12 @@ public actor Engine {
                                    jsonSchema: Self.conductorSchema(available: available), noTools: true)
         let clock = ContinuousClock()
         let start = clock.now
-        let planned = try await gated(.claude) {
-            try await self.consume(claude.run(request), jobID: jobID, destination: .claude, recordReply: false)
+        let conductorRun = Job.newID()
+        let planned = try await tracked(conductorRun, jobID: jobID, destination: .claude, role: .conductor, parent: nil,
+                                        model: config.models.conductor) {
+            try await gated(.claude) {
+                try await self.consume(claude.run(request), jobID: jobID, destination: .claude, recordReply: false)
+            }
         }
         let latency = (clock.now - start).milliseconds
         guard let plan = planned.structured, let action = plan["action"]?.string else {
@@ -513,14 +568,158 @@ public actor Engine {
             } else if Rules.estimateTokens(text) < 24_000 {
                 prompt += "\n\nOriginal request:\n\(text)"
             }
-            return try await runAgent(target, jobID: jobID, prompt: prompt, continuing: false)
+            return try await runAgent(target, jobID: jobID, prompt: prompt, continuing: false,
+                                      parent: conductorRun, role: .delegate)
         }
 
         await recordDecision(jobID: jobID, input: text, route: Route(
             destination: .claude, stage: .conductor, confidence: nil, reason: reason, latencyMs: latency))
         let session = try? store.session(jobID: jobID, destination: .claude)
         return try await runAgent(.claude, jobID: jobID, prompt: "Decision: you handle this yourself. Go ahead with the request.",
-                                  continuing: true, resume: session ?? nil)
+                                  continuing: true, resume: session ?? nil, parent: conductorRun, role: .delegate)
+    }
+
+    // MARK: Approvals
+
+    /// Asks the user whether an agent may go ahead, and waits for the answer.
+    public func askApproval(jobID: String, destination: Destination, tool: String, detail: String,
+                            reason: String?) async -> ApprovalAnswer {
+        if await approvals.isTrusted(jobID) { return .allow }
+        let approval = Approval(jobID: jobID, destination: destination, tool: tool, detail: detail, reason: reason)
+        await approvals.open(approval)
+        await recordApproval(approval, state: "pending")
+        let minutes = config.approvalMinutes
+        let timer = Task {
+            try await Task.sleep(for: .seconds(minutes * 60))
+            await self.answerApproval(approval.id, with: .expired)
+        }
+        let answer = await approvals.wait(approval.id)
+        timer.cancel()
+        return answer
+    }
+
+    /// Returns false when the request was already answered or has expired.
+    @discardableResult
+    public func answerApproval(_ id: String, with answer: ApprovalAnswer) async -> Bool {
+        guard let approval = await approvals.answer(id, with: answer) else { return false }
+        await recordApproval(approval, state: answer.rawValue)
+        return true
+    }
+
+    public func pendingApprovals() async -> [Approval] {
+        await approvals.pending
+    }
+
+    private func recordApproval(_ approval: Approval, state: String) async {
+        var data: [String: JSONValue] = [
+            "approval": .string(approval.id),
+            "tool": .string(approval.tool),
+            "state": .string(state),
+        ]
+        if let reason = approval.reason { data["reason"] = .string(reason) }
+        await record(Event(jobID: approval.jobID, kind: .approval, destination: approval.destination,
+                           text: approval.detail, data: .object(data)))
+    }
+
+    // MARK: Worktrees
+
+    static func worktreeInstructions(_ worktree: Worktree) -> String {
+        """
+        You are working in a git worktree made for this job: \(worktree.path), on branch \(worktree.branch), \
+        created from \(worktree.base ?? "a detached HEAD") at commit \(worktree.baseCommit.prefix(8)). The user's own checkout \
+        is \(worktree.repo); changes they have not committed there are not in this worktree, so read them there when the \
+        task needs them. Change files only in this worktree. Do not push, merge or switch branches: the user reviews \
+        the changes in Katus and merges them or opens a pull request from there.
+        """
+    }
+
+    /// Gives a code job its own worktree, so agents never touch the user's checkout.
+    private func prepareWorktree(_ jobID: String) async throws {
+        guard agentSettings.worktrees, let job = try store.job(jobID), let cwd = job.cwd else { return }
+        do {
+            let worktree = try await worktrees.prepare(jobID: jobID, title: job.title,
+                                                       folder: URL(fileURLWithPath: cwd, isDirectory: true),
+                                                       existing: job.worktree)
+            if worktree != job.worktree { update(jobID) { $0.worktree = worktree } }
+        } catch {
+            throw KatusError("Could not create a worktree for this job: \(error.localizedDescription). "
+                + "Turn off worktrees in Settings to let agents work in your checkout.")
+        }
+    }
+
+    /// Removes a worktree the agents left untouched; otherwise records what changed.
+    private func settleWorktree(_ jobID: String) async {
+        guard let worktree = try? store.job(jobID)?.worktree else { return }
+        if worktree.pullRequest == nil, await worktrees.isUntouched(worktree) {
+            do {
+                try await worktrees.remove(worktree)
+                update(jobID) { $0.worktree = nil }
+            } catch {
+                Log.warn("could not remove the untouched worktree of \(jobID): \(error.localizedDescription)")
+            }
+            return
+        }
+        guard let changes = try? await worktrees.changes(worktree), !changes.isEmpty else { return }
+        await recordChanges(jobID, worktree: worktree, action: "changed", text: changes.summary, extra: [
+            "files": .number(Double(changes.files.count)),
+            "added": .number(Double(changes.added)),
+            "removed": .number(Double(changes.removed)),
+        ])
+    }
+
+    public func changes(_ jobID: String) async throws -> Changes {
+        guard let worktree = try store.job(jobID)?.worktree else { throw KatusError("This job has no worktree.") }
+        return try await worktrees.changes(worktree)
+    }
+
+    /// Merges the job's branch into the branch the user's checkout is on and removes the worktree.
+    public func merge(_ jobID: String, message: String?) async throws {
+        let (job, worktree) = try landable(jobID)
+        try await worktrees.merge(worktree, message: Self.commitMessage(message, job))
+        update(jobID) { $0.worktree = nil }
+        await recordChanges(jobID, worktree: worktree, action: "merged",
+                            text: "Merged \(worktree.branch) into \(worktree.base ?? "the checkout")")
+    }
+
+    /// Pushes the branch and opens a pull request, or updates the open one. Returns its URL.
+    public func pullRequest(_ jobID: String, title: String?, body: String?) async throws -> String {
+        let (job, current) = try landable(jobID)
+        var worktree = current
+        let updating = worktree.pullRequest != nil
+        let url = try await worktrees.pullRequest(worktree, title: Self.commitMessage(title, job), body: body ?? "")
+        worktree.pullRequest = url
+        update(jobID) { $0.worktree = worktree }
+        await recordChanges(jobID, worktree: worktree, action: "pullRequest",
+                            text: updating ? "Updated the pull request" : "Opened a pull request",
+                            extra: ["url": .string(url)])
+        return url
+    }
+
+    /// Deletes the worktree and its branch, dropping whatever the agents changed.
+    public func discard(_ jobID: String) async throws {
+        let (_, worktree) = try landable(jobID)
+        try await worktrees.remove(worktree)
+        update(jobID) { $0.worktree = nil }
+        await recordChanges(jobID, worktree: worktree, action: "discarded", text: "Discarded \(worktree.branch)")
+    }
+
+    private func landable(_ jobID: String) throws -> (Job, Worktree) {
+        guard runs[jobID] == nil else { throw KatusError("The job is still running. Wait for it to finish, or stop it first.") }
+        guard let job = try store.job(jobID), let worktree = job.worktree else { throw KatusError("This job has no worktree.") }
+        return (job, worktree)
+    }
+
+    private static func commitMessage(_ message: String?, _ job: Job) -> String {
+        let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? job.title : trimmed
+    }
+
+    private func recordChanges(_ jobID: String, worktree: Worktree, action: String, text: String,
+                               extra: [String: JSONValue] = [:]) async {
+        var data: [String: JSONValue] = ["action": .string(action), "branch": .string(worktree.branch)]
+        if let base = worktree.base { data["base"] = .string(base) }
+        data.merge(extra) { $1 }
+        await record(Event(jobID: jobID, kind: .changes, text: text, data: .object(data)))
     }
 
     // MARK: Capsule
@@ -544,6 +743,7 @@ public actor Engine {
     // MARK: Helpers
 
     private func workingDirectory(_ job: Job) throws -> URL {
+        if let worktree = job.worktree { return worktree.directory }
         if let cwd = job.cwd { return URL(fileURLWithPath: cwd, isDirectory: true) }
         let folder = Paths.jobFolder(job.id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

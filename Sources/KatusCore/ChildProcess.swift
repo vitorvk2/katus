@@ -150,3 +150,146 @@ public enum ChildProcess {
         }
     }
 }
+
+/// Everything a short command printed, for callers that need the exact output (git diffs).
+public struct ProcessOutput: Sendable {
+    public var status: Int32
+    public var stdout: String
+    public var stderr: String
+}
+
+extension ChildProcess {
+    /// Runs a command to completion off the cooperative pool, keeping stdout and stderr whole.
+    /// The process is terminated when it outlives `timeout` or the caller is cancelled.
+    public static func output(
+        executable: String,
+        arguments: [String],
+        cwd: URL,
+        environment: [String: String] = SystemEnv.forChildren(),
+        timeout: Duration = .seconds(120)
+    ) async throws -> ProcessOutput {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.currentDirectoryURL = cwd
+        process.environment = environment
+        let out = Pipe(), err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        process.standardInput = FileHandle.nullDevice
+        let exit = ExitStatus()
+        process.terminationHandler = { finished in exit.finish(finished.terminationStatus) }
+        do {
+            try process.run()
+        } catch {
+            throw KatusError("could not start \(executable): \(error.localizedDescription)")
+        }
+        let watchdog = Task {
+            try await Task.sleep(for: timeout)
+            process.terminate()
+        }
+        defer { watchdog.cancel() }
+        return try await withTaskCancellationHandler {
+            async let stdout = readAll(out.fileHandleForReading)
+            async let stderr = readAll(err.fileHandleForReading)
+            let status = await exit.wait()
+            let result = ProcessOutput(status: status, stdout: String(decoding: await stdout, as: UTF8.self),
+                                       stderr: String(decoding: await stderr, as: UTF8.self))
+            try Task.checkCancellation()
+            return result
+        } onCancel: {
+            process.terminate()
+        }
+    }
+
+    /// Blocking read on a dispatch thread, so the cooperative pool never waits on a pipe.
+    private static func readAll(_ handle: FileHandle) async -> Data {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: handle.readDataToEndOfFile()) }
+        }
+    }
+}
+
+/// A long-lived child that talks in JSON lines both ways, like the Codex app server.
+/// Stdout arrives through `lines`; `send` writes a line to its stdin.
+final class DuplexProcess: @unchecked Sendable {
+    let lines: AsyncThrowingStream<String, Error>
+    private let process: Process
+    private let input: FileHandle
+    private let lock = NSLock()
+    private var inputClosed = false
+
+    init(executable: String, arguments: [String], cwd: URL, environment: [String: String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.currentDirectoryURL = cwd
+        process.environment = environment
+        let out = Pipe(), err = Pipe(), stdin = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        process.standardInput = stdin
+
+        // Drained all the time: the app server logs there, and a full pipe would block it.
+        let stderrTail = TailBuffer(limit: 16_384)
+        err.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty { handle.readabilityHandler = nil } else { stderrTail.append(chunk) }
+        }
+        let exit = ExitStatus()
+        process.terminationHandler = { finished in exit.finish(finished.terminationStatus) }
+        do {
+            try process.run()
+        } catch {
+            throw KatusError("could not start \(executable): \(error.localizedDescription)")
+        }
+        self.process = process
+        self.input = stdin.fileHandleForWriting
+
+        let stdout = DescriptorLines(fd: out.fileHandleForReading.fileDescriptor)
+        let (stream, continuation) = AsyncThrowingStream<String, Error>.makeStream()
+        let reader = Task {
+            do {
+                for try await line in stdout.stream { continuation.yield(line) }
+            } catch {}
+            let status = await exit.wait()
+            err.fileHandleForReading.readabilityHandler = nil
+            withExtendedLifetime(out) {}
+            if status == 0 || status == SIGTERM {
+                continuation.finish()
+            } else {
+                continuation.finish(throwing: ProcessFailure(exitCode: status, stderr: stderrTail.text))
+            }
+        }
+        continuation.onTermination = { _ in
+            reader.cancel()
+            stdout.cancel()
+        }
+        self.lines = stream
+    }
+
+    func send(_ line: String) throws {
+        try lock.withLock {
+            guard !inputClosed else { throw KatusError("the process input is closed") }
+            try input.write(contentsOf: Data((line + "\n").utf8))
+        }
+    }
+
+    /// Closing stdin asks the child to exit; it is terminated if it is still around after `grace`.
+    func shutdown(grace: TimeInterval = 5) {
+        lock.withLock {
+            guard !inputClosed else { return }
+            inputClosed = true
+            try? input.close()
+        }
+        let process = self.process
+        DispatchQueue.global().asyncAfter(deadline: .now() + grace) {
+            guard process.isRunning else { return }
+            process.terminate()
+            let pid = process.processIdentifier
+            DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
+                if process.isRunning { kill(pid, SIGKILL) }
+            }
+        }
+    }
+}

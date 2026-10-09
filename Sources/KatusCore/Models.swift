@@ -49,6 +49,8 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
     public var cwd: String?
     public var lastDestination: Destination?
     public var capsule: String?
+    /// Set while a code job runs in its own git worktree.
+    public var worktree: Worktree?
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -87,6 +89,12 @@ public enum EventKind: String, Codable, Sendable {
     case capsule
     /// The local model proposed memories after this job (text is how many).
     case proposal
+    /// An agent run started or ended (data: run, parent, role, state, model). The Desk draws these.
+    case run
+    /// An agent asked for permission (data.state pending), or the request was answered.
+    case approval
+    /// What the job changed in its worktree, or what happened to the branch (merged, pull request, discarded).
+    case changes
 }
 
 public struct Event: Codable, Sendable, Equatable {
@@ -106,6 +114,18 @@ public struct Event: Codable, Sendable, Equatable {
         self.text = text
         self.data = data
     }
+}
+
+/// Why an agent run happened, for the Desk's tree.
+public enum RunRole: String, Codable, Sendable {
+    /// Claude deciding who handles a long or mixed request.
+    case conductor
+    /// The agent the request was routed to.
+    case agent
+    /// The agent the conductor handed the request to.
+    case delegate
+    /// Another agent retrying after a rate limit.
+    case retry
 }
 
 /// Which routing stage made the call.

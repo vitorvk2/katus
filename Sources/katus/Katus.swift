@@ -10,6 +10,7 @@ struct Katus: AsyncParsableCommand {
         version: Engine.version,
         subcommands: [
             Ask.self, Jobs.self, Show.self, Cancel.self, Status.self, Decisions.self, Correct.self,
+            Approve.self, Deny.self, Changes.self, Merge.self, PullRequest.self, Discard.self,
             Memory.self, MCP.self, Daemon.self, Install.self, Uninstall.self,
         ],
         defaultSubcommand: Ask.self
@@ -157,6 +158,9 @@ struct Show: AsyncParsableCommand {
         let response = try await EngineClient().call(request)
         guard let job = response.job else { throw KatusError("job \(id) not found") }
         print(Terminal.bold("\(job.title)") + "  \(job.id) · \(job.status.rawValue)\(job.cwd.map { " · \($0)" } ?? "")")
+        if let worktree = job.worktree {
+            print("worktree: \(worktree.path) on \(worktree.branch)" + (worktree.pullRequest.map { " · \($0)" } ?? ""))
+        }
         if let capsule = job.capsule {
             print("\n" + Terminal.bold("Capsule") + "\n" + capsule)
         }
@@ -179,7 +183,13 @@ struct Show: AsyncParsableCommand {
                 print("\(time) ✗ \(event.text ?? "")")
             case .proposal:
                 print("\(time) memories proposed for review")
-            case .usage, .session, .text, .status, .capsule:
+            case .approval:
+                let state = event.data?["state"]?.string ?? ""
+                let tool = event.data?["tool"]?.string ?? "tool"
+                print("\(time) ? \(tool): \(clip(event.text ?? "")) (\(state))")
+            case .changes:
+                print("\(time)   · \(event.text ?? "") on \(event.data?["branch"]?.string ?? "")")
+            case .usage, .session, .text, .status, .capsule, .run:
                 continue
             }
         }

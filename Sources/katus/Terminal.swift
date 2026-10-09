@@ -80,7 +80,22 @@ struct LiveRenderer {
         case .proposal:
             breakLine()
             Terminal.err(Terminal.dim("  memories proposed for review: katus memory review") + "\n")
-        case .input, .session, .usage, .status, .capsule:
+        case .approval:
+            breakLine()
+            let id = event.data?["approval"]?.string ?? ""
+            let state = event.data?["state"]?.string ?? ""
+            if state == "pending" {
+                let tool = event.data?["tool"]?.string ?? "tool"
+                Terminal.err(Terminal.paint("? \(event.destination?.rawValue ?? "agent") asks to use \(tool): \(event.text ?? "")", "35") + "\n")
+                Terminal.err(Terminal.dim("  answer with: katus approve \(id), katus approve --all \(id) or katus deny \(id)") + "\n")
+            } else {
+                Terminal.err(Terminal.dim("  · \(state == "deny" ? "denied" : state == "expired" ? "expired" : "allowed")") + "\n")
+            }
+        case .changes:
+            breakLine()
+            let branch = event.data?["branch"]?.string ?? ""
+            Terminal.err(Terminal.dim("  · \(event.text ?? "") on \(branch)") + "\n")
+        case .input, .session, .usage, .status, .capsule, .run:
             break
         }
     }

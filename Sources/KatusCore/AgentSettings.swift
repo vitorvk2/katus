@@ -17,6 +17,8 @@ public struct AgentSettings: Codable, Sendable, Equatable {
     public var transcription: OnDeviceModel = .apple
     /// The oMLX models (Gemma, embeddings). Off means Katus never calls oMLX, not even to check it.
     public var localModels = true
+    /// Code jobs in a git repository run in their own worktree instead of the user's checkout.
+    public var worktrees = true
 
     public init() {}
 
@@ -34,6 +36,7 @@ public struct AgentSettings: Codable, Sendable, Equatable {
         gatekeeper = try c.decodeIfPresent(OnDeviceModel.self, forKey: .gatekeeper) ?? .apple
         transcription = try c.decodeIfPresent(OnDeviceModel.self, forKey: .transcription) ?? .apple
         localModels = try c.decodeIfPresent(Bool.self, forKey: .localModels) ?? true
+        worktrees = try c.decodeIfPresent(Bool.self, forKey: .worktrees) ?? true
     }
 
     /// The conductor is Claude, so it follows Claude's switch.

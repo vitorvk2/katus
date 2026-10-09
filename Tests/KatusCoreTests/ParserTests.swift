@@ -40,31 +40,53 @@ import Testing
         #expect(throws: AgentError.self) { _ = try p.finish() }
     }
 
-    @Test func codexStream() throws {
-        var p = CodexParser()
-        var events: [AgentEvent] = []
+    /// Messages recorded from `codex app-server` 0.161.0, trimmed.
+    @Test func codexAppServerTurn() throws {
+        var t = CodexTranslator(turnID: "t1", cwd: "/repo")
         let lines = [
-            "Reading additional input from stdin...",
-            #"{"type":"thread.started","thread_id":"01a1"}"#,
-            #"{"type":"turn.started"}"#,
-            #"{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"go test ./..."}}"#,
-            #"{"type":"item.completed","item":{"id":"item_2","type":"file_change","changes":[{"path":"api/list.go","kind":"update"}]}}"#,
-            #"{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"ok"}}"#,
-            #"{"type":"turn.completed","usage":{"input_tokens":17130,"cached_input_tokens":11008,"output_tokens":5}}"#,
+            #"{"method":"thread/tokenUsage/updated","params":{"threadId":"th","turnId":"t0","tokenUsage":{"total":{"inputTokens":1000,"outputTokens":10}}}}"#,
+            #"{"method":"item/started","params":{"item":{"type":"commandExecution","id":"exec-1","command":"/bin/zsh -lc \"go test ./...\"","status":"inProgress"},"threadId":"th","turnId":"t1"}}"#,
+            #"{"method":"item/started","params":{"item":{"type":"fileChange","id":"exec-2","changes":[{"path":"/repo/api/list.go","kind":{"type":"update","move_path":null},"diff":""}],"status":"inProgress"}}}"#,
+            #"{"method":"item/completed","params":{"item":{"type":"fileChange","id":"exec-2","changes":[{"path":"/repo/api/list.go","kind":{"type":"update","move_path":null},"diff":""}],"status":"completed"}}}"#,
+            #"{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m1","text":"Vou rodar os testes.","phase":"commentary"}}}"#,
+            #"{"method":"item/started","params":{"item":{"type":"agentMessage","id":"m2","text":"","phase":"final_answer"}}}"#,
+            #"{"method":"item/agentMessage/delta","params":{"itemId":"m2","delta":"Pronto"}}"#,
+            #"{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m2","text":"Pronto","phase":"final_answer"}}}"#,
+            #"{"method":"thread/tokenUsage/updated","params":{"threadId":"th","turnId":"t1","tokenUsage":{"total":{"inputTokens":1500,"outputTokens":40}}}}"#,
+            #"{"method":"turn/completed","params":{"threadId":"th","turn":{"id":"t1","items":[],"status":"completed","error":null}}}"#,
         ]
-        for line in lines { events += try p.parse(line) }
-        events += try p.finish()
+        var events: [AgentEvent] = []
+        for line in lines { events += try t.translate(try #require(JSONValue.parse(line))) }
         #expect(events == [
-            .session("01a1"), .tool(name: "shell", detail: "go test ./..."), .tool(name: "edit", detail: "api/list.go"),
-            .text("ok"), .usage(input: 17130, output: 5, costUSD: nil), .done(reply: "ok", structured: nil),
+            .tool(name: "shell", detail: "go test ./..."), .tool(name: "edit", detail: "api/list.go"),
+            .text("Vou rodar os testes."), .text("\n\nPronto"),
+            .usage(input: 500, output: 30, costUSD: nil), .done(reply: "Pronto", structured: nil),
         ])
+        #expect(t.finished)
     }
 
-    @Test func codexFailedTurnThrows() {
-        var p = CodexParser()
-        #expect(throws: AgentError.self) {
-            _ = try p.parse(#"{"type":"turn.failed","error":{"message":"boom"}}"#)
-        }
+    @Test func codexFailedTurnThrowsTheBackendMessage() throws {
+        var t = CodexTranslator(turnID: "t1", cwd: "/repo")
+        let failed = #"{"method":"turn/completed","params":{"turn":{"id":"t1","status":"failed","error":{"message":"{\"type\":\"error\",\"status\":400,\"error\":{\"message\":\"model not supported\"}}","codexErrorInfo":"other"}}}}"#
+        #expect(throws: AgentError.self) { _ = try t.translate(try #require(JSONValue.parse(failed))) }
+        let limit: JSONValue = .object(["message": .string("You've hit your usage limit"), "codexErrorInfo": .string("usageLimitExceeded")])
+        #expect(CodexTranslator.isRateLimit(limit))
+        #expect(CodexTranslator.message(JSONValue.parse(#"{"message":"{\"error\":{\"message\":\"model not supported\"}}"}"#)) == "model not supported")
+    }
+
+    @Test func codexApprovalsBecomeQuestions() throws {
+        var t = CodexTranslator(turnID: "t1", cwd: "/repo")
+        _ = try t.translate(try #require(JSONValue.parse(
+            #"{"method":"item/started","params":{"item":{"type":"fileChange","id":"exec-9","changes":[{"path":"/repo/hello.txt","kind":{"type":"add"},"diff":""}],"status":"inProgress"}}}"#)))
+        let command = try #require(JSONValue.parse(#"{"command":"/bin/zsh -lc \"npm install\"","reason":"needs network","itemId":"exec-8"}"#))
+        #expect(t.approvalRequest("item/commandExecution/requestApproval", command)
+            == CodexTranslator.Ask(tool: "shell", detail: "npm install", reason: "needs network"))
+        let edit = try #require(JSONValue.parse(#"{"itemId":"exec-9","reason":null}"#))
+        #expect(t.approvalRequest("item/fileChange/requestApproval", edit)?.detail == "hello.txt")
+        #expect(t.approvalRequest("item/tool/call", .object([:])) == nil)
+
+        #expect(CodexTranslator.reply(to: "item/commandExecution/requestApproval", params: command, answer: .allowJob)["decision"]?.string == "acceptForSession")
+        #expect(CodexTranslator.reply(to: "item/fileChange/requestApproval", params: edit, answer: .expired)["decision"]?.string == "decline")
     }
 
     @Test func agyStream() throws {

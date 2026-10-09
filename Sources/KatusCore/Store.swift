@@ -121,6 +121,11 @@ public final class Store: Sendable {
                 t.column("status", .text).notNull().indexed()
             }
         }
+        migrator.registerMigration("v3-worktree") { db in
+            try db.alter(table: "job") { t in
+                t.add(column: "worktree", .text)
+            }
+        }
         try migrator.migrate(db)
     }
 

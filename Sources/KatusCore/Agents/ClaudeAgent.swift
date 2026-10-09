@@ -6,6 +6,9 @@ public struct ClaudeAgent: Agent {
     let binary: String
     let extraArguments: [String]
 
+    /// Milliseconds a katus tool call may take; the engine expires approvals well before this.
+    static let toolTimeout = 2 * 60 * 60 * 1000
+
     public init(binary: String, extraArguments: [String]) {
         self.binary = binary
         self.extraArguments = extraArguments
@@ -21,14 +24,17 @@ public struct ClaudeAgent: Agent {
             args += ["--tools", ""]
         } else {
             args += extraArguments
-            if let memory = request.memory {
-                // Print mode cannot ask for permission, so the memory tools are allowed up front.
-                args += ["--mcp-config", memory.claudeConfig, "--allowedTools", "mcp__katus"]
+            if let tools = request.tools {
+                // The memory tools are allowed up front; anything else that needs permission
+                // goes through the katus permission tool, which waits for the user's answer.
+                args += ["--mcp-config", tools.claudeConfig, "--allowedTools", "mcp__katus"]
+                if tools.askPermission { args += ["--permission-prompt-tool", KatusTools.permissionTool] }
             }
         }
         // The prompt goes through stdin so large inputs never hit the argv limit.
-        return runCLI(executable: binary, arguments: args, cwd: request.cwd,
-                      stdin: Data(request.prompt.utf8), parser: ClaudeParser())
+        // An unanswered permission request keeps the tool call open, so its timeout is raised.
+        return runCLI(executable: binary, arguments: args, cwd: request.cwd, stdin: Data(request.prompt.utf8),
+                      environment: ["MCP_TOOL_TIMEOUT": String(Self.toolTimeout)], parser: ClaudeParser())
     }
 }
 
