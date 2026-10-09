@@ -60,7 +60,7 @@ struct Inspector: View {
             }
 
             Section("From the terminal") {
-                Text("katus -t \(jobID) \"...\"").font(Typeface.command).textSelection(.enabled)
+                Text("katus -t \(jobID)").font(Typeface.command).textSelection(.enabled)
             }
         }
         .formStyle(.grouped)
