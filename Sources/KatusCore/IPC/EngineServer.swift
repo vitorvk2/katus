@@ -131,6 +131,24 @@ public final class EngineServer: @unchecked Sendable {
             try await engine.memory.forget(knowledge: id)
             try connection.send(Response(kind: .ok))
 
+        case .settings:
+            var r = Response(kind: .ok)
+            r.settings = await engine.settings()
+            try connection.send(r)
+
+        case .updateAgents:
+            guard let agents = request.agents else { throw KatusError("updateAgents needs agents") }
+            try await engine.updateAgents(agents)
+            var r = Response(kind: .ok)
+            r.settings = await engine.settings()
+            try connection.send(r)
+
+        case .setOpenRouterKey:
+            try await engine.setOpenRouterKey(request.secret)
+            var r = Response(kind: .ok)
+            r.settings = await engine.settings()
+            try connection.send(r)
+
         case .transcribe:
             guard let audio = request.audio, let wav = Data(base64Encoded: audio) else {
                 throw KatusError("transcribe needs base64 WAV audio")

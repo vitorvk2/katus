@@ -41,35 +41,46 @@ public struct Gatekeeper: Sendable {
         self.model = model
     }
 
-    static let instructions = """
-    You are the gatekeeper of Katus, a personal agent orchestrator. Your only job is to choose where the user's request goes. Never answer or execute the request.
+    static let guide: [(Destination, String)] = [
+        (.local, "short, simple language work: understand, summarize or translate a short text, classify, extract data, simple math, short answers."),
+        (.heavy, "same kind of work as local but needing more reasoning, about personal or private content (finances, health, journal, personal email)."),
+        (.openrouter, "general knowledge questions or idea generation, with no personal data, that deserve a fuller answer."),
+        (.claude, "writing or reviewing texts that matter (formal emails, messages to recruiters or clients, documents, resumes), organizing or querying Notion and Obsidian, planning, analysis, architecture decisions, multi-step work that is not code."),
+        (.codex, "any coding work: implement, fix bugs, refactor, run tests, review diffs, commands inside a repository."),
+        (.agy, "web research, news, current prices, long documents or PDFs, images."),
+        (.conductor, "the request mixes several areas (for example research + implement + document) or must be split across agents."),
+    ]
 
-    Destinations:
-    - local: short, simple language work: understand, summarize or translate a short text, classify, extract data, simple math, short answers.
-    - heavy: same kind of work as local but needing more reasoning, about personal or private content (finances, health, journal, personal email).
-    - openrouter: general knowledge questions or idea generation, with no personal data, that deserve a fuller answer.
-    - claude: writing or reviewing texts that matter (formal emails, messages to recruiters or clients, documents, resumes), organizing or querying Notion and Obsidian, planning, analysis, architecture decisions, multi-step work that is not code.
-    - codex: any coding work: implement, fix bugs, refactor, run tests, review diffs, commands inside a repository.
-    - agy: web research, news, current prices, long documents or PDFs, images.
-    - conductor: the request mixes several areas (for example research + implement + document) or must be split across agents.
+    /// The prompt lists only the destinations the user has turned on.
+    static func instructions(available: Set<Destination>) -> String {
+        let destinations = guide.filter { available.contains($0.0) }.map { "- \($0.0.rawValue): \($0.1)" }
+        return """
+        You are the gatekeeper of Katus, a personal agent orchestrator. Your only job is to choose where the user's request goes. Never answer or execute the request.
 
-    The request may be in Portuguese. Reply only with compact JSON on a single line. "confidence" goes from 0 to 1. "title" has up to 6 words in the request's language. "sensitive" is true when the request contains personal data.
-    """
+        Destinations:
+        \(destinations.joined(separator: "\n"))
 
-    static let schema: JSONValue = .object([
-        "type": .string("object"),
-        "properties": .object([
-            "destination": .object(["type": .string("string"), "enum": .array(Destination.allCases.map { .string($0.rawValue) })]),
-            "confidence": .object(["type": .string("number")]),
-            "sensitive": .object(["type": .string("boolean")]),
-            "title": .object(["type": .string("string")]),
-        ]),
-        "required": .array(["destination", "confidence", "sensitive", "title"].map { .string($0) }),
-        "additionalProperties": .bool(false),
-    ])
+        The request may be in Portuguese. Reply only with compact JSON on a single line. "confidence" goes from 0 to 1. "title" has up to 6 words in the request's language. "sensitive" is true when the request contains personal data.
+        """
+    }
 
-    static func systemPrompt(continuing: Job?, corrections: [Decision]) -> String {
-        var prompt = instructions
+    static func schema(available: Set<Destination>) -> JSONValue {
+        let names = Destination.allCases.filter { available.contains($0) }.map { JSONValue.string($0.rawValue) }
+        return .object([
+            "type": .string("object"),
+            "properties": .object([
+                "destination": .object(["type": .string("string"), "enum": .array(names)]),
+                "confidence": .object(["type": .string("number")]),
+                "sensitive": .object(["type": .string("boolean")]),
+                "title": .object(["type": .string("string")]),
+            ]),
+            "required": .array(["destination", "confidence", "sensitive", "title"].map { .string($0) }),
+            "additionalProperties": .bool(false),
+        ])
+    }
+
+    static func systemPrompt(continuing: Job?, corrections: [Decision], available: Set<Destination> = Set(Destination.allCases)) -> String {
+        var prompt = instructions(available: available)
         if let job = continuing {
             let last = job.lastDestination?.rawValue ?? "unknown"
             prompt += "\n\nThis request continues the job \"\(job.title)\", last handled by \(last). Keep that destination unless the request clearly asks for a different kind of work."
@@ -83,12 +94,13 @@ public struct Gatekeeper: Sendable {
         return prompt
     }
 
-    public func decide(_ text: String, continuing: Job?, corrections: [Decision]) async throws -> GatekeeperVerdict {
+    public func decide(_ text: String, continuing: Job?, corrections: [Decision],
+                       available: Set<Destination> = Set(Destination.allCases)) async throws -> GatekeeperVerdict {
         let messages = [
-            ChatMessage(role: "system", content: Self.systemPrompt(continuing: continuing, corrections: corrections)),
+            ChatMessage(role: "system", content: Self.systemPrompt(continuing: continuing, corrections: corrections, available: available)),
             ChatMessage(role: "user", content: text),
         ]
-        let raw = try await client.complete(model: model, messages: messages, schema: Self.schema, maxTokens: 200, timeout: 30)
+        let raw = try await client.complete(model: model, messages: messages, schema: Self.schema(available: available), maxTokens: 200, timeout: 30)
         guard let verdict = GatekeeperVerdict.parse(raw) else {
             throw KatusError("gatekeeper returned no destination: \(raw.prefix(200))")
         }

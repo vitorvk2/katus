@@ -67,10 +67,12 @@ public actor Engine {
     private let router: Router
     private let capsules: CapsuleWriter
     public nonisolated let memory: MemoryService
-    private let agents: [Destination: any Agent]
+    private var agents: [Destination: any Agent]
     private let limiter: Limiter
     private let omlx: OpenAIClient
-    private let openRouterKey: String?
+    private let openRouterURL: URL
+    private var openRouterKey: String?
+    private var agentSettings: AgentSettings
     private let startedAt = Date()
     private var runs: [String: Task<Void, Never>] = [:]
 
@@ -80,26 +82,56 @@ public actor Engine {
         }
         let omlx = OpenAIClient(baseURL: omlxURL, apiKey: SystemEnv.omlxKey(config))
         let openRouterKey = SystemEnv.openRouterKey()
-        let openRouter = OpenAIClient(baseURL: openRouterURL, apiKey: openRouterKey, extraHeaders: ["X-Title": "Katus"])
         self.config = config
         self.store = store
         self.omlx = omlx
+        self.openRouterURL = openRouterURL
         self.openRouterKey = openRouterKey
+        self.agentSettings = AgentSettings.load()
         self.agents = [
             .local: HTTPAgent(destination: .local, client: omlx, defaultModel: config.models.local),
             .heavy: HTTPAgent(destination: .heavy, client: omlx, defaultModel: config.models.heavy),
-            .openrouter: HTTPAgent(destination: .openrouter, client: openRouter, defaultModel: config.models.openrouter),
+            .openrouter: Self.openRouterAgent(url: openRouterURL, key: openRouterKey, model: config.models.openrouter),
             .claude: ClaudeAgent(binary: config.binaryPath(config.claude), extraArguments: config.claude.arguments),
             .codex: CodexAgent(binary: config.binaryPath(config.codex), extraArguments: config.codex.arguments),
             .agy: AgyAgent(binary: config.binaryPath(config.agy), extraArguments: config.agy.arguments),
         ]
-        self.router = Router(routing: config.routing,
-                             gatekeeper: Gatekeeper(client: omlx, model: config.models.gatekeeper),
-                             openRouterAvailable: openRouterKey != nil)
+        self.router = Router(routing: config.routing, gatekeeper: Gatekeeper(client: omlx, model: config.models.gatekeeper))
         self.capsules = CapsuleWriter(client: omlx, model: config.models.local)
         self.limiter = Limiter(config.maxConcurrentAgents)
         self.memory = try MemoryService(config: config.memory, store: store, indexPath: Paths.base.appending(path: "memory.sqlite"),
                                         client: omlx, embeddingModel: config.models.embedding, writerModel: config.models.local)
+    }
+
+    private static func openRouterAgent(url: URL, key: String?, model: String) -> HTTPAgent {
+        HTTPAgent(destination: .openrouter, client: OpenAIClient(baseURL: url, apiKey: key, extraHeaders: ["X-Title": "Katus"]),
+                  defaultModel: model)
+    }
+
+    // MARK: Settings
+
+    /// Destinations a request may go to: turned on by the user and usable (OpenRouter needs a key).
+    var available: Set<Destination> {
+        Set(Destination.allCases.filter { destination in
+            agentSettings.isEnabled(destination) && (destination != .openrouter || openRouterKey != nil)
+        })
+    }
+
+    public func settings() -> SettingsInfo {
+        SettingsInfo(agents: agentSettings, openRouterKeyHint: SecretStore.hint(openRouterKey))
+    }
+
+    /// Applies at once; jobs already running keep the agent they started with.
+    public func updateAgents(_ settings: AgentSettings) throws {
+        agentSettings = settings
+        try settings.save()
+    }
+
+    /// Saves the OpenRouter key (nil removes it) and swaps the client without a restart.
+    public func setOpenRouterKey(_ key: String?) throws {
+        try SecretStore.setOpenRouterKey(key)
+        openRouterKey = SystemEnv.openRouterKey()
+        agents[.openrouter] = Self.openRouterAgent(url: openRouterURL, key: openRouterKey, model: config.models.openrouter)
     }
 
     /// Loads the gatekeeper so the first request does not pay the model load, then starts indexing memory.
@@ -194,7 +226,8 @@ public actor Engine {
 
         let continuing = submission.isNew ? nil : start
         let corrections = (try? store.corrections()) ?? []
-        let route = await router.route(analysis, privateJob: isPrivate, continuing: continuing, corrections: corrections)
+        let route = await router.route(analysis, privateJob: isPrivate, continuing: continuing, corrections: corrections,
+                                       available: available)
         if submission.isNew, let title = route.title, !title.isEmpty { update(jobID) { $0.title = title } }
         await recordDecision(jobID: jobID, input: analysis.text, route: route)
 
@@ -242,14 +275,17 @@ public actor Engine {
 
     // MARK: Agents
 
+    /// Where a rate-limited run is retried, skipping agents that are turned off.
     private func fallback(for destination: Destination) -> (Destination, String?)? {
-        switch destination {
+        let next: (Destination, String?)? = switch destination {
         case .claude: (.agy, config.models.claudeViaAgy)
         case .codex: (.claude, nil)
         case .agy: (.claude, nil)
         case .openrouter: (.local, nil)
         default: nil
         }
+        guard let next, available.contains(next.0) else { return nil }
+        return next
     }
 
     private func runAgent(
@@ -368,8 +404,11 @@ public actor Engine {
     "title" has up to 6 words in the request's language.
     """
 
-    static let conductorSchema: String = {
-        let delegates: [JSONValue] = [Destination.local, .heavy, .codex, .agy, .openrouter].map { .string($0.rawValue) }
+    /// The conductor can only delegate to agents that are available right now.
+    static func conductorSchema(available: Set<Destination>) -> String {
+        let delegates: [JSONValue] = [Destination.local, .heavy, .codex, .agy, .openrouter]
+            .filter { available.contains($0) }
+            .map { .string($0.rawValue) }
         let schema: JSONValue = .object([
             "type": .string("object"),
             "properties": .object([
@@ -383,7 +422,7 @@ public actor Engine {
             "additionalProperties": .bool(false),
         ])
         return schema.compactText
-    }()
+    }
 
     /// Stage 2: Claude reads the whole request, then either keeps it (resuming the
     /// same session, so the large input is already in context) or writes a brief
@@ -397,7 +436,7 @@ public actor Engine {
         guard let job = try store.job(jobID), let claude = agents[.claude] else { throw KatusError("job \(jobID) vanished") }
         let request = AgentRequest(prompt: text, system: config.profile + "\n\n" + Self.conductorInstructions,
                                    cwd: try workingDirectory(job), model: config.models.conductor,
-                                   jsonSchema: Self.conductorSchema, noTools: true)
+                                   jsonSchema: Self.conductorSchema(available: available), noTools: true)
         let clock = ContinuousClock()
         let start = clock.now
         let planned = try await gated(.claude) {

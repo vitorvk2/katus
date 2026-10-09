@@ -19,6 +19,9 @@ public enum Operation: String, Codable, Sendable {
     case resolveProposal
     case knowledge
     case forgetKnowledge
+    case settings
+    case updateAgents
+    case setOpenRouterKey
 }
 
 public struct Request: Codable, Sendable {
@@ -47,6 +50,9 @@ public struct Request: Codable, Sendable {
     public var approve: Bool?
     /// Proposal or knowledge id.
     public var itemID: Int64?
+    public var agents: AgentSettings?
+    /// OpenRouter key for `setOpenRouterKey`; empty removes it.
+    public var secret: String?
 
     public init(op: Operation) { self.op = op }
 }
@@ -72,6 +78,7 @@ public struct Response: Codable, Sendable {
     public var proposals: [Proposal]?
     public var knowledge: [Knowledge]?
     public var memory: MemoryStats?
+    public var settings: SettingsInfo?
 
     public init(kind: ResponseKind) { self.kind = kind }
 

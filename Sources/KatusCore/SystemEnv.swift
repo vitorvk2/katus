@@ -39,10 +39,10 @@ public enum SystemEnv {
         return json["auth"]?["api_key"]?.string
     }
 
-    /// `OPENROUTER_API_KEY`, or the `katus`/`openrouter` Keychain item.
+    /// `OPENROUTER_API_KEY`, the key saved from the app, or the `katus`/`openrouter` Keychain item.
     public static func openRouterKey() -> String? {
         if let env = ProcessInfo.processInfo.environment["OPENROUTER_API_KEY"], !env.isEmpty { return env }
-        return keychain(service: "katus", account: "openrouter")
+        return SecretStore.openRouterKey() ?? keychain(service: "katus", account: "openrouter")
     }
 
     public static func keychain(service: String, account: String) -> String? {

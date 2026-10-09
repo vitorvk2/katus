@@ -1,0 +1,42 @@
+import Foundation
+import Testing
+@testable import KatusCore
+
+@Suite struct AgentSettingsTests {
+    @Test func conductorFollowsClaude() {
+        var settings = AgentSettings()
+        settings.set(.claude, enabled: false)
+        #expect(!settings.isEnabled(.conductor))
+        #expect(settings.isEnabled(.local) && settings.isEnabled(.heavy))
+        settings.set(.local, enabled: false)
+        #expect(settings.isEnabled(.local))
+    }
+
+    @Test func turnedOffAgentsHaveStandIns() {
+        let onlyLocal: Set<Destination> = [.local, .heavy]
+        #expect(Router.substitute(.claude, available: [.local, .heavy, .agy]) == .agy)
+        #expect(Router.substitute(.codex, available: [.local, .heavy, .agy]) == .agy)
+        #expect(Router.substitute(.codex, available: [.local, .heavy, .claude]) == .claude)
+        #expect(Router.substitute(.openrouter, available: [.local, .heavy, .agy]) == .agy)
+        #expect(Router.substitute(.openrouter, available: onlyLocal) == .local)
+        #expect(Router.substitute(.conductor, available: onlyLocal) == .heavy)
+    }
+
+    @Test func forcedAgentThatIsOffIsReplaced() async {
+        let router = Router(routing: Config.defaults.routing,
+                            gatekeeper: Gatekeeper(client: OpenAIClient(baseURL: URL(string: "http://127.0.0.1:1")!, apiKey: nil), model: "none"))
+        let route = await router.route(Rules.analyze("@claude escreve um email"), privateJob: false, continuing: nil,
+                                       corrections: [], available: [.local, .heavy, .agy])
+        #expect(route.destination == .agy)
+        #expect(route.reason.contains("turned off"))
+    }
+
+    @Test func gatekeeperOnlyOffersAvailableDestinations() {
+        let prompt = Gatekeeper.instructions(available: [.local, .heavy, .codex])
+        #expect(prompt.contains("- codex:"))
+        #expect(!prompt.contains("- claude:"))
+        #expect(!prompt.contains("- openrouter:"))
+        let names = Gatekeeper.schema(available: [.local, .codex])["properties"]?["destination"]?["enum"]?.array?.compactMap(\.string)
+        #expect(names == ["local", "codex"])
+    }
+}
