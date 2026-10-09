@@ -52,14 +52,43 @@ katus status
 Code requests run in the current git repository (or `-C <dir>`); everything else runs in
 a private folder per job.
 
+## Memory
+
+Agents share one long-term memory, reached through the `katus` MCP server that the engine
+hands to Claude and Codex on every run (`katus mcp`; agy still gets the job capsule in its prompt).
+
+- **Your vault** (Obsidian, `memory.vault`, Notes by default) is your personal brain. Agents read all of
+  it; facts about you go to its `memoria/` folder, committed to the vault's git. Nothing about
+  executions is written there.
+- **Agent knowledge** (how to run a repo's tests, project conventions) lives in Katus's SQLite.
+- **Earlier jobs**: the capsules of non-private jobs are searchable, so an agent can find "the job
+  from yesterday" without reading its transcript.
+- **Proposals**: after a job the local model may suggest something worth remembering. Nothing is
+  saved until you keep it (app Memory tab, or `katus memory review`). Near-duplicates of what is
+  already known are dropped.
+
+Search is hybrid: SQLite FTS5 plus EmbeddingGemma 300M embeddings on oMLX, merged by reciprocal
+rank fusion. The index (`memory.sqlite`) is a cache and can be deleted at any time.
+
+Tools: `memory_search`, `memory_read`, `memory_write`, `job_context`, `recent_jobs`.
+
+```sh
+katus memory search "viagem japão"    # what the agents would find
+katus memory review                     # proposals waiting for you
+katus memory approve 3 / discard 3
+katus memory knowledge                  # what agents learned
+katus memory add "Title" "content"      # teach them yourself
+katus memory forget 3
+```
+
 ## The app
 
 - **Quick panel**: tap ⌃⌥Space anywhere to type, hold it to talk (transcribed on this Mac by the
   same Gemma model that routes). It picks up the frontmost app, selected text, the browser tab
   and the Finder selection as removable context, and shows the route and the answer as it streams.
 - **Main window**: new jobs (⌘N), every job as a timeline (route, tools, replies), an inspector with
-  the capsule, working folder, agent sessions and usage, and a routing log where any decision can
-  be corrected in one click.
+  the capsule, working folder, agent sessions and usage, the Memory tab (search, proposals to review,
+  agent knowledge), and a routing log where any decision can be corrected in one click.
 - **Elsewhere**: menu bar item, Services menu ("Send to Katus"), `katus://ask?text=...&send=1`,
   and an "Ask Katus" shortcut for Shortcuts and Siri.
 
@@ -99,6 +128,9 @@ Only the keys you change need to stay in the file; it is merged over the default
 | `models.openrouter` | `openrouter/free` | needs a key (below) |
 | `models.claudeViaAgy` | `claude-opus-5-5-high` | fallback when the Claude quota runs out |
 | `routing.gatekeeperTokenLimit` | 4000 | larger inputs go to the conductor |
+| `models.embedding` | `mlx-community--embeddinggemma-300m-8bit` | memory search |
+| `memory.vault` | Notes in iCloud, writable `memoria/` | your Obsidian vault |
+| `memory.proposeMemories` | true | let the local model suggest memories |
 | `routing.minConfidence` | 0.55 | below this the conductor decides |
 | `claude.arguments` | `--permission-mode acceptEdits` | extra CLI flags |
 | `codex.arguments` | `--sandbox workspace-write` | |
@@ -111,7 +143,7 @@ OpenRouter key: `security add-generic-password -s katus -a openrouter -w <key>` 
 
 ```sh
 swift build
-swift test
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test   # Swift Testing needs Xcode's toolchain
 .build/debug/katus daemon      # engine in the foreground
 ```
 
