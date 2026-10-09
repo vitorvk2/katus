@@ -212,9 +212,17 @@ struct Status: AsyncParsableCommand {
         guard let status = try await EngineClient().call(Request(op: .status)).status else { return }
         let ok = { (flag: Bool) in flag ? "ok" : "missing" }
         print("katus engine \(status.version), up since \(Terminal.time(status.startedAt))")
-        print("oMLX: \(status.omlxOnline ? "online" : "offline")" + (status.omlxOnline ? " (\(status.omlxModels.count) models)" : ""))
-        let gatekeeperFound = status.omlxModels.contains(status.gatekeeperModel)
-        print("gatekeeper: \(status.gatekeeperModel) \(gatekeeperFound ? "" : "(not found in oMLX)")")
+        if status.localModels == false {
+            print("local models: off (oMLX is not checked; Apple Intelligence works on this Mac)")
+        } else {
+            print("oMLX: \(status.omlxOnline ? "online" : "offline")" + (status.omlxOnline ? " (\(status.omlxModels.count) models)" : ""))
+        }
+        if status.gatekeeper == .apple {
+            print("gatekeeper: Apple Intelligence")
+        } else {
+            let gatekeeperFound = status.omlxModels.contains(status.gatekeeperModel)
+            print("gatekeeper: \(status.gatekeeperModel) \(gatekeeperFound ? "" : "(not found in oMLX)")")
+        }
         for name in ["claude", "codex", "agy"] { print("\(name): \(ok(status.agents[name] ?? false))") }
         print("openrouter: \(status.openRouter ? "key found" : "no key (requests fall back to agy)")")
         print("running: \(status.running.isEmpty ? "nothing" : status.running.joined(separator: ", "))")

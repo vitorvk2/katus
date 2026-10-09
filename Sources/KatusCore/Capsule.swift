@@ -1,4 +1,5 @@
 import Foundation
+import FoundationModels
 
 /// Keeps the job capsule: a short living summary handed to whichever agent
 /// picks the job up next, so switching agents never means rereading everything.
@@ -35,17 +36,22 @@ public struct CapsuleWriter: Sendable {
         return String(text.prefix(limit / 2)) + "\n[...]\n" + String(text.suffix(limit / 2))
     }
 
-    public func update(previous: String?, request: String, reply: String, destination: Destination) async throws -> (title: String, capsule: String) {
+    /// - Parameter onApple: write it with Apple Intelligence instead of the oMLX model
+    ///   (used when local models are off). Its smaller window gets shorter excerpts.
+    public func update(previous: String?, request: String, reply: String, destination: Destination,
+                       onApple: Bool = false) async throws -> (title: String, capsule: String) {
+        let limit = onApple ? 1200 : 4000
         let turn = """
         Current capsule:
         \(previous ?? "(empty, this is the first turn)")
 
         Latest request:
-        \(Self.clip(request))
+        \(Self.clip(request, limit))
 
         Reply from \(destination.rawValue):
-        \(Self.clip(reply))
+        \(Self.clip(reply, limit))
         """
+        if onApple { return try await updateOnApple(turn) }
         let raw = try await client.complete(
             model: model,
             messages: [ChatMessage(role: "system", content: Self.instructions), ChatMessage(role: "user", content: turn)],
@@ -54,5 +60,15 @@ public struct CapsuleWriter: Sendable {
             throw KatusError("capsule writer returned invalid JSON")
         }
         return (title, capsule)
+    }
+
+    private func updateOnApple(_ turn: String) async throws -> (title: String, capsule: String) {
+        let root = DynamicGenerationSchema(name: "Capsule", properties: [
+            DynamicGenerationSchema.Property(name: "title", schema: DynamicGenerationSchema(type: String.self)),
+            DynamicGenerationSchema.Property(name: "capsule", schema: DynamicGenerationSchema(type: String.self)),
+        ])
+        let session = LanguageModelSession(instructions: Self.instructions)
+        let content = try await session.respond(to: turn, schema: GenerationSchema(root: root, dependencies: [])).content
+        return (try content.value(String.self, forProperty: "title"), try content.value(String.self, forProperty: "capsule"))
     }
 }

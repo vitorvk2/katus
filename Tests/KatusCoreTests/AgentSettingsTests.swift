@@ -46,4 +46,22 @@ import Testing
         #expect(!settings.claude && !settings.openrouter)
         #expect(settings.gatekeeper == .apple && settings.transcription == .apple)
     }
+
+    @Test func localWorkFallsBackToCloudOnlyWhenNothingRunsOnTheMac() {
+        let cloud: Set<Destination> = [.claude, .agy, .openrouter]
+        #expect(Router.substitute(.local, available: cloud) == .openrouter)
+        #expect(Router.substitute(.heavy, available: cloud) == .claude)
+        let settings = try? JSONDecoder().decode(AgentSettings.self, from: Data("{}".utf8))
+        #expect(settings?.localModels == true)
+    }
+
+    @Test func appleDoesTheWorkWhileLocalModelsAreOff() {
+        var settings = AgentSettings()
+        settings.gatekeeper = .gemma
+        settings.transcription = .gemma
+        settings.localModels = false
+        #expect(settings.activeGatekeeper == .apple && settings.activeTranscription == .apple)
+        settings.localModels = true
+        #expect(settings.activeGatekeeper == .gemma && settings.activeTranscription == .gemma)
+    }
 }

@@ -31,6 +31,9 @@ public struct EngineStatus: Codable, Sendable {
     public var openRouter: Bool
     public var memory: MemoryStats?
     public var appleIntelligence: Bool?
+    public var localModels: Bool?
+    /// The model routing requests right now.
+    public var gatekeeper: OnDeviceModel?
 }
 
 /// Caps how many CLI agents run at once; each one is a heavy process.
@@ -114,9 +117,16 @@ public actor Engine {
     /// Destinations a request may go to: turned on by the user and usable (OpenRouter needs a key).
     var available: Set<Destination> {
         Set(Destination.allCases.filter { destination in
-            agentSettings.isEnabled(destination) && (destination != .openrouter || openRouterKey != nil)
+            switch destination {
+            case .openrouter: agentSettings.openrouter && openRouterKey != nil
+            case .local, .heavy: localModelsOn || AppleGatekeeper.isAvailable
+            default: agentSettings.isEnabled(destination)
+            }
         })
     }
+
+    /// The oMLX models. When off, Katus never calls oMLX; Apple Intelligence covers on-device work.
+    var localModelsOn: Bool { agentSettings.localModels }
 
     public func settings() -> SettingsInfo {
         SettingsInfo(agents: agentSettings, openRouterKeyHint: SecretStore.hint(openRouterKey))
@@ -124,8 +134,13 @@ public actor Engine {
 
     /// Applies at once; jobs already running keep the agent they started with.
     public func updateAgents(_ settings: AgentSettings) throws {
+        let turnedOn = settings.localModels && !agentSettings.localModels
         agentSettings = settings
         try settings.save()
+        Task {
+            await memory.setLocalModels(settings.localModels)
+            if turnedOn { await warmUp() }
+        }
     }
 
     /// Saves the OpenRouter key (nil removes it) and swaps the client without a restart.
@@ -137,8 +152,11 @@ public actor Engine {
 
     /// Loads the gatekeeper so the first request does not pay the model load, then starts indexing memory.
     public func warmUp() async {
-        _ = try? await omlx.complete(model: config.models.gatekeeper,
-                                     messages: [ChatMessage(role: "user", content: "ok")], maxTokens: 1, timeout: 120)
+        await memory.setLocalModels(localModelsOn)
+        if localModelsOn {
+            _ = try? await omlx.complete(model: config.models.gatekeeper,
+                                         messages: [ChatMessage(role: "user", content: "ok")], maxTokens: 1, timeout: 120)
+        }
         await memory.start()
     }
 
@@ -180,7 +198,8 @@ public actor Engine {
 
     /// Transcribes speech on this Mac with the model chosen in Settings, falling back to the other one.
     public func transcribe(wav: Data) async throws -> String {
-        let order: [OnDeviceModel] = agentSettings.transcription == .apple ? [.apple, .gemma] : [.gemma, .apple]
+        var order: [OnDeviceModel] = agentSettings.activeTranscription == .apple ? [.apple, .gemma] : [.gemma, .apple]
+        if !localModelsOn { order.removeAll { $0 == .gemma } }
         var failure: Error = KatusError("no transcriber is available")
         for model in order {
             do {
@@ -215,7 +234,8 @@ public actor Engine {
     }
 
     public func status() async -> EngineStatus {
-        let models = try? await omlx.models()
+        // With local models off, oMLX is not even checked.
+        let models = localModelsOn ? try? await omlx.models() : nil
         let fm = FileManager.default
         return EngineStatus(
             version: Self.version,
@@ -231,7 +251,9 @@ public actor Engine {
             ],
             openRouter: openRouterKey != nil,
             memory: await memory.stats(),
-            appleIntelligence: AppleGatekeeper.isAvailable
+            appleIntelligence: AppleGatekeeper.isAvailable,
+            localModels: localModelsOn,
+            gatekeeper: agentSettings.activeGatekeeper
         )
     }
 
@@ -249,7 +271,9 @@ public actor Engine {
         let continuing = submission.isNew ? nil : start
         let corrections = (try? store.corrections()) ?? []
         let route = await router.route(analysis, privateJob: isPrivate, continuing: continuing, corrections: corrections,
-                                       available: available, gatekeeperModel: agentSettings.gatekeeper)
+                                       available: available,
+                                       gatekeeperModel: agentSettings.activeGatekeeper,
+                                       gemmaAllowed: localModelsOn)
         if submission.isNew, let title = route.title, !title.isEmpty { update(jobID) { $0.title = title } }
         await recordDecision(jobID: jobID, input: analysis.text, route: route)
 
@@ -297,6 +321,12 @@ public actor Engine {
 
     // MARK: Agents
 
+    /// Local work runs on oMLX, or on Apple Intelligence when local models are off.
+    private func agent(for destination: Destination) -> (any Agent)? {
+        guard destination == .local || destination == .heavy, !localModelsOn else { return agents[destination] }
+        return AppleAgent(destination: destination)
+    }
+
     /// Where a rate-limited run is retried, skipping agents that are turned off.
     private func fallback(for destination: Destination) -> (Destination, String?)? {
         let next: (Destination, String?)? = switch destination {
@@ -319,7 +349,7 @@ public actor Engine {
         model: String? = nil,
         allowFallback: Bool = true
     ) async throws -> (String, Destination) {
-        guard let agent = agents[destination], let job = try store.job(jobID) else {
+        guard let agent = agent(for: destination), let job = try store.job(jobID) else {
             throw KatusError("no agent for \(destination.rawValue)")
         }
         let session = resume ?? (continuing ? (try? store.session(jobID: jobID, destination: destination)) ?? nil : nil)
@@ -498,8 +528,9 @@ public actor Engine {
     private func refreshCapsule(jobID: String, request: String, reply: String, destination: Destination) async {
         guard let job = try? store.job(jobID) else { return }
         do {
+            guard localModelsOn || AppleGatekeeper.isAvailable else { return }
             let (title, capsule) = try await capsules.update(previous: job.capsule, request: request,
-                                                             reply: reply, destination: destination)
+                                                             reply: reply, destination: destination, onApple: !localModelsOn)
             update(jobID) {
                 $0.capsule = capsule
                 if $0.title == Job.placeholderTitle(request), !title.isEmpty { $0.title = title }

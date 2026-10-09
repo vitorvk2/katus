@@ -18,6 +18,8 @@ public actor MemoryService {
     private var lastSync: Date?
     private var embeddingsPausedUntil: Date?
     private var syncLoop: Task<Void, Never>?
+    /// Embeddings and proposals run on oMLX; with local models off, search is by text only.
+    private var localModels = true
 
     /// Index namespaces for what lives in SQLite (the vault uses its own name).
     static let knowledgeSource = "katus.knowledge"
@@ -44,6 +46,10 @@ public actor MemoryService {
                 try? await Task.sleep(for: .seconds(120))
             }
         }
+    }
+
+    public func setLocalModels(_ enabled: Bool) {
+        localModels = enabled
     }
 
     public func stats() -> MemoryStats {
@@ -139,6 +145,7 @@ public actor MemoryService {
     }
 
     private func embedPending() async {
+        guard localModels else { return }
         if let paused = embeddingsPausedUntil, paused > .now { return }
         while let batch = try? index.pendingEmbeddings(limit: 32), !batch.isEmpty {
             let inputs = batch.map { chunk in
@@ -174,7 +181,7 @@ public actor MemoryService {
         if let fts = MarkdownChunker.ftsQuery(query), let ids = try? index.textSearch(fts, vaults: namespaces, limit: 40) {
             for (rank, id) in ids.enumerated() { scores[id, default: 0] += 1 / (60 + Double(rank)) }
         }
-        if embeddingsPausedUntil.map({ $0 < .now }) ?? true,
+        if localModels, embeddingsPausedUntil.map({ $0 < .now }) ?? true,
            let raw = try? await client.embed(model: embeddingModel, inputs: ["task: search result | query: \(query)"]).first {
             let probe = Self.normalized(raw)
             let ranked = loadVectors()
@@ -327,7 +334,7 @@ public actor MemoryService {
     /// Returns how many were queued.
     @discardableResult
     public func proposeMemories(after job: Job, events: [Event]) async -> Int {
-        guard proposeEnabled, !job.isPrivate, job.status == .done else { return 0 }
+        guard proposeEnabled, localModels, !job.isPrivate, job.status == .done else { return 0 }
         let request = events.last { $0.kind == .input }?.text ?? ""
         let reply = events.last { $0.kind == .reply }?.text ?? ""
         let turn = """

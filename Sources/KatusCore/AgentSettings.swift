@@ -6,8 +6,8 @@ public enum OnDeviceModel: String, Codable, CaseIterable, Sendable {
     case gemma
 }
 
-/// Which cloud agents the user allows, and which on-device model routes and transcribes.
-/// The local models are always on.
+/// Which cloud agents the user allows, whether the oMLX models run, and which on-device model
+/// routes and transcribes.
 public struct AgentSettings: Codable, Sendable, Equatable {
     public var claude = true
     public var codex = true
@@ -15,8 +15,14 @@ public struct AgentSettings: Codable, Sendable, Equatable {
     public var openrouter = true
     public var gatekeeper: OnDeviceModel = .apple
     public var transcription: OnDeviceModel = .apple
+    /// The oMLX models (Gemma, embeddings). Off means Katus never calls oMLX, not even to check it.
+    public var localModels = true
 
     public init() {}
+
+    /// The model that routes right now: Apple whenever the oMLX models are off, whatever was picked.
+    public var activeGatekeeper: OnDeviceModel { localModels ? gatekeeper : .apple }
+    public var activeTranscription: OnDeviceModel { localModels ? transcription : .apple }
 
     /// Keys missing from an older settings file keep their defaults.
     public init(from decoder: Decoder) throws {
@@ -27,6 +33,7 @@ public struct AgentSettings: Codable, Sendable, Equatable {
         openrouter = try c.decodeIfPresent(Bool.self, forKey: .openrouter) ?? true
         gatekeeper = try c.decodeIfPresent(OnDeviceModel.self, forKey: .gatekeeper) ?? .apple
         transcription = try c.decodeIfPresent(OnDeviceModel.self, forKey: .transcription) ?? .apple
+        localModels = try c.decodeIfPresent(Bool.self, forKey: .localModels) ?? true
     }
 
     /// The conductor is Claude, so it follows Claude's switch.

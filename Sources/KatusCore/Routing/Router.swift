@@ -28,10 +28,11 @@ public struct Router: Sendable {
     }
 
     /// Asks the preferred on-device model, falling back to the other one.
-    private func verdict(_ analysis: RuleAnalysis, continuing: Job?, corrections: [Decision],
-                         available: Set<Destination>, preferred: OnDeviceModel) async throws -> (GatekeeperVerdict, OnDeviceModel) {
+    private func verdict(_ analysis: RuleAnalysis, continuing: Job?, corrections: [Decision], available: Set<Destination>,
+                         preferred: OnDeviceModel, gemmaAllowed: Bool) async throws -> (GatekeeperVerdict, OnDeviceModel) {
         var order: [OnDeviceModel] = preferred == .apple ? [.apple, .gemma] : [.gemma, .apple]
         if analysis.tokens > Self.appleTokenLimit { order.removeAll { $0 == .apple } }
+        if !gemmaAllowed { order.removeAll { $0 == .gemma } }
         var failure: Error = KatusError("no gatekeeper model is available")
         for model in order {
             do {
@@ -59,7 +60,8 @@ public struct Router: Sendable {
         case .agy: [.claude, .heavy]
         case .openrouter: [.agy, .local]
         case .conductor: [.agy, .heavy]
-        case .local, .heavy: [destination]
+        case .local: [.openrouter, .agy, .claude]
+        case .heavy: [.claude, .agy]
         }
         return chain.first { available.contains($0) } ?? .heavy
     }
@@ -70,7 +72,8 @@ public struct Router: Sendable {
         continuing: Job?,
         corrections: [Decision],
         available: Set<Destination> = Set(Destination.allCases),
-        gatekeeperModel: OnDeviceModel = .gemma
+        gatekeeperModel: OnDeviceModel = .gemma,
+        gemmaAllowed: Bool = true
     ) async -> Route {
         let clock = ContinuousClock()
         let start = clock.now
@@ -104,7 +107,7 @@ public struct Router: Sendable {
 
         do {
             let (verdict, model) = try await verdict(analysis, continuing: continuing, corrections: corrections,
-                                                     available: available, preferred: gatekeeperModel)
+                                                     available: available, preferred: gatekeeperModel, gemmaAllowed: gemmaAllowed)
             var destination = verdict.destination
             var reasons: [String] = []
             if model != gatekeeperModel { reasons.append("\(gatekeeperModel.rawValue) gatekeeper unavailable") }
@@ -118,7 +121,8 @@ public struct Router: Sendable {
                 reasons.append("low confidence on \(destination.rawValue)")
                 destination = .conductor
             }
-            if !available.contains(destination) {
+            // A private job never leaves the Mac, even when no local model is up; the engine then explains why.
+            if !available.contains(destination) && !(isPrivate && !destination.isCloud) {
                 let stand = Self.substitute(destination, available: available)
                 reasons.append("\(destination.rawValue) is off, using \(stand.rawValue)")
                 destination = stand
