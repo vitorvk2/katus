@@ -18,6 +18,8 @@ final class AppModel {
     private(set) var proposals: [Proposal] = []
     /// What agents learned, kept by Katus.
     private(set) var knowledge: [Knowledge] = []
+    /// Agent switches and whether an OpenRouter key is saved.
+    private(set) var settings: SettingsInfo?
     /// Stored events per job. Streamed text is not stored; it lives in `liveText` until the reply lands.
     private(set) var timelines: [String: [Event]] = [:]
     private(set) var liveText: [String: String] = [:]
@@ -92,11 +94,13 @@ final class AppModel {
             async let status = link.call(Request(op: .status)).status
             async let proposals = link.call(Request(op: .proposals)).proposals
             async let knowledge = link.call(Request(op: .knowledge)).knowledge
+            async let settings = link.call(Request(op: .settings)).settings
             self.jobs = try await jobs ?? []
             self.decisions = try await decisions ?? []
             self.status = try await status
             self.proposals = try await proposals ?? []
             self.knowledge = try await knowledge ?? []
+            self.settings = try await settings
             refreshError = nil
         } catch {
             refreshError = error.localizedDescription
@@ -217,6 +221,28 @@ final class AppModel {
             }
             await refresh()
         }
+    }
+
+    // MARK: Settings
+
+    func updateAgents(_ agents: AgentSettings) {
+        Task {
+            var request = Request(op: .updateAgents)
+            request.agents = agents
+            do {
+                settings = try await link.call(request).settings
+            } catch {
+                actionError = "Could not save the agent settings: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Saves the key in the engine; an empty key removes it.
+    func setOpenRouterKey(_ key: String) async throws {
+        var request = Request(op: .setOpenRouterKey)
+        request.secret = key
+        settings = try await link.call(request).settings
+        await refresh()
     }
 
     func transcribe(_ wav: Data) async throws -> String {

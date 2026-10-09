@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKey: HotKey?
     private let services = ServiceProvider()
 
+    var openSettingsWindow: (() -> Void)?
+
     var openMainWindow: (() -> Void)? {
         didSet { panel.openMainWindow = openMainWindow }
     }
@@ -44,6 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     openMainWindow?()
                 }
                 if items.contains(where: { $0.name == "panel" }) { panel.revealForSnapshot() }
+                if items.contains(where: { $0.name == "settings" }) {
+                    openSettingsWindow?()
+                }
                 let destination = URL(fileURLWithPath: folder)
                 Task {
                     try? await Task.sleep(for: .seconds(2))
