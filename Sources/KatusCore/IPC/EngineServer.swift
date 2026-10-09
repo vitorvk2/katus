@@ -25,7 +25,7 @@ public final class EngineServer: @unchecked Sendable {
     private func serve(_ connection: LineConnection) async {
         defer { connection.close() }
         do {
-            for try await line in connection.lines {
+            for try await line in connection.lines() {
                 guard let request = try? Wire.decoder.decode(Request.self, from: Data(line.utf8)) else {
                     try connection.send(Response.failure("invalid request"))
                     continue
@@ -81,6 +81,14 @@ public final class EngineServer: @unchecked Sendable {
             }
             guard try store.correct(decisionID: id, to: destination) else { throw KatusError("decision \(id) not found") }
             try connection.send(Response(kind: .ok))
+
+        case .transcribe:
+            guard let audio = request.audio, let wav = Data(base64Encoded: audio) else {
+                throw KatusError("transcribe needs base64 WAV audio")
+            }
+            var r = Response(kind: .ok)
+            r.text = try await engine.transcribe(wav: wav)
+            try connection.send(r)
 
         case .subscribe:
             let (token, stream) = await engine.hub.subscribe(jobID: request.jobID)

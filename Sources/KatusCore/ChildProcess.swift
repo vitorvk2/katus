@@ -69,9 +69,11 @@ public enum ChildProcess {
                 try? input.fileHandleForWriting.close()
             }
 
+            // The pipe owns its descriptor; the reader only stops reading it.
+            let stdout = DescriptorLines(fd: out.fileHandleForReading.fileDescriptor)
             let reader = Task {
                 do {
-                    for try await line in out.fileHandleForReading.bytes.lines {
+                    for try await line in stdout.stream {
                         continuation.yield(line)
                     }
                 } catch {}
@@ -82,6 +84,8 @@ public enum ChildProcess {
                     }
                 }
                 err.fileHandleForReading.readabilityHandler = nil
+                // Keeps the pipe (and so the descriptor being read) alive until the child is gone.
+                withExtendedLifetime(out) {}
                 if process.terminationStatus == 0 || Task.isCancelled {
                     continuation.finish()
                 } else {
@@ -91,6 +95,7 @@ public enum ChildProcess {
 
             continuation.onTermination = { _ in
                 reader.cancel()
+                stdout.cancel()
                 guard process.isRunning else { return }
                 process.terminate()
                 let pid = process.processIdentifier

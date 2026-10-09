@@ -16,7 +16,7 @@ public final class EngineClient: @unchecked Sendable {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    for try await line in connection.lines {
+                    for try await line in connection.lines() {
                         continuation.yield(try Wire.decoder.decode(Response.self, from: Data(line.utf8)))
                     }
                     continuation.finish()

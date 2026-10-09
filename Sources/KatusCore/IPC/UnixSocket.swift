@@ -70,24 +70,59 @@ enum UnixSocket {
 
 /// One socket connection exchanging JSON lines.
 public final class LineConnection: @unchecked Sendable {
-    private let handle: FileHandle
-    private let writeLock = NSLock()
+    private let descriptor: Descriptor
+    private let lock = NSLock()
+    private var reader: DescriptorLines?
 
     init(fd: Int32) {
-        handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        descriptor = Descriptor(fd)
     }
 
-    public var lines: AsyncLineSequence<FileHandle.AsyncBytes> { handle.bytes.lines }
+    deinit {
+        close()
+    }
+
+    /// Incoming lines. Call once per connection.
+    public func lines() -> AsyncThrowingStream<String, Error> {
+        let descriptor = self.descriptor
+        let reader = DescriptorLines(fd: descriptor.fd, onCancel: { descriptor.close() })
+        lock.withLock { self.reader = reader }
+        return reader.stream
+    }
 
     public func send<T: Encodable>(_ value: T) throws {
         var data = try Wire.encoder.encode(value)
         data.append(0x0A)
-        writeLock.lock()
-        defer { writeLock.unlock() }
-        try handle.write(contentsOf: data)
+        try descriptor.whileOpen { fd in try Self.writeAll(fd, data) }
     }
 
     public func close() {
-        try? handle.close()
+        // With a reader running, its cancel handler closes the descriptor once reading has stopped.
+        if let reader = lock.withLock({ self.reader }) {
+            reader.cancel()
+        } else {
+            descriptor.close()
+        }
+    }
+
+    /// The socket is non-blocking once read through `lines()`, so large replies may need several writes.
+    private static func writeAll(_ fd: Int32, _ data: Data) throws {
+        try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset < raw.count {
+                let written = Darwin.write(fd, base + offset, raw.count - offset)
+                if written > 0 {
+                    offset += written
+                } else if written < 0 && errno == EINTR {
+                    continue
+                } else if written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    var pending = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                    guard poll(&pending, 1, 10_000) > 0 else { throw KatusError("socket write timed out") }
+                } else {
+                    throw KatusError("socket write failed: \(String(cString: strerror(errno)))")
+                }
+            }
+        }
     }
 }
