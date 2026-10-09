@@ -1,0 +1,171 @@
+import Foundation
+
+/// Where a request can be sent.
+public enum Destination: String, Codable, CaseIterable, Sendable {
+    case local
+    case heavy
+    case openrouter
+    case claude
+    case codex
+    case agy
+    case conductor
+
+    /// Accepts the English names plus the Portuguese aliases used when typing or speaking.
+    public init?(alias: String) {
+        switch alias.lowercased() {
+        case "local", "leve", "light": self = .local
+        case "heavy", "pesado": self = .heavy
+        case "openrouter", "or", "free": self = .openrouter
+        case "claude": self = .claude
+        case "codex": self = .codex
+        case "agy", "gemini", "antigravity": self = .agy
+        case "conductor", "regente": self = .conductor
+        default: return nil
+        }
+    }
+
+    /// Leaves the Mac.
+    public var isCloud: Bool { self != .local && self != .heavy }
+
+    /// Runs as a CLI process (heavier on memory and quota).
+    public var isCLI: Bool { self == .claude || self == .codex || self == .agy || self == .conductor }
+}
+
+public enum JobStatus: String, Codable, Sendable {
+    case running
+    case done
+    case failed
+    case cancelled
+
+    public var isFinal: Bool { self != .running }
+}
+
+/// One unit of work. A new invocation always starts a new job with empty context.
+public struct Job: Codable, Sendable, Identifiable, Equatable {
+    public var id: String
+    public var title: String
+    public var status: JobStatus
+    public var isPrivate: Bool
+    public var cwd: String?
+    public var lastDestination: Destination?
+    public var capsule: String?
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(id: String, title: String, isPrivate: Bool, cwd: String?) {
+        self.id = id
+        self.title = title
+        self.status = .running
+        self.isPrivate = isPrivate
+        self.cwd = cwd
+        self.createdAt = .now
+        self.updatedAt = .now
+    }
+
+    public static func newID() -> String {
+        String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
+    }
+
+    /// Placeholder title until the gatekeeper or the capsule provide a better one.
+    public static func placeholderTitle(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        return line.count > 60 ? String(line.prefix(57)) + "..." : line
+    }
+}
+
+public enum EventKind: String, Codable, Sendable {
+    case input
+    case decision
+    case session
+    case text
+    case tool
+    case usage
+    case reply
+    case warning
+    case error
+    case status
+    case capsule
+}
+
+public struct Event: Codable, Sendable, Equatable {
+    public var id: Int64?
+    public var jobID: String
+    public var ts: Date
+    public var kind: EventKind
+    public var destination: Destination?
+    public var text: String?
+    public var data: JSONValue?
+
+    public init(jobID: String, kind: EventKind, destination: Destination? = nil, text: String? = nil, data: JSONValue? = nil) {
+        self.jobID = jobID
+        self.ts = .now
+        self.kind = kind
+        self.destination = destination
+        self.text = text
+        self.data = data
+    }
+}
+
+/// Which routing stage made the call.
+public enum Stage: String, Codable, Sendable {
+    case rule
+    case gatekeeper
+    case conductor
+    case fallback
+}
+
+/// Persisted routing decision, kept so the user can correct it later.
+public struct Decision: Codable, Sendable, Equatable {
+    public var id: Int64?
+    public var jobID: String
+    public var input: String
+    public var stage: Stage
+    public var destination: Destination
+    public var confidence: Double?
+    public var reason: String
+    public var latencyMs: Int
+    public var correctedTo: Destination?
+    public var ts: Date
+
+    public init(jobID: String, input: String, stage: Stage, destination: Destination, confidence: Double?, reason: String, latencyMs: Int) {
+        self.jobID = jobID
+        self.input = String(input.prefix(500))
+        self.stage = stage
+        self.destination = destination
+        self.confidence = confidence
+        self.reason = reason
+        self.latencyMs = latencyMs
+        self.ts = .now
+    }
+}
+
+/// Native session id of an agent inside a job, so the same agent can resume it.
+public struct AgentSession: Codable, Sendable {
+    public var jobID: String
+    public var destination: Destination
+    public var session: String
+    public var updatedAt: Date
+}
+
+public struct ChatMessage: Codable, Sendable, Equatable {
+    public var role: String
+    public var content: String
+
+    public init(role: String, content: String) {
+        self.role = role
+        self.content = content
+    }
+}
+
+extension Duration {
+    public var milliseconds: Int {
+        Int(components.seconds * 1000 + components.attoseconds / 1_000_000_000_000_000)
+    }
+}
+
+public struct KatusError: Error, LocalizedError, CustomStringConvertible, Sendable {
+    public let message: String
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
+    public var description: String { message }
+}
