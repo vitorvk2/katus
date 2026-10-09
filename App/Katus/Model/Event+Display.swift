@@ -4,9 +4,10 @@ import KatusCore
 extension Event {
     /// "Routed by the gatekeeper in 0.9 s, 95% sure"
     var decisionCaption: String {
+        let model = data?["model"]?.string.flatMap(OnDeviceModel.init(rawValue:))
         let stage = switch data?["stage"]?.string.flatMap(Stage.init(rawValue:)) {
         case .rule: "Routed by rule"
-        case .gatekeeper: "Routed by the gatekeeper"
+        case .gatekeeper: model.map { "Routed by \($0.displayName)" } ?? "Routed by the gatekeeper"
         case .conductor: "Routed by the conductor"
         case .fallback: "Fallback route"
         case nil: "Routed"

@@ -10,6 +10,8 @@ struct AgentsSettings: View {
 
     var body: some View {
         Form {
+            OnDeviceSection(agents: $agents, appleAvailable: model.status?.appleIntelligence ?? true)
+
             Section {
                 AgentToggle(destination: .claude, isOn: $agents.claude,
                             note: "Also the conductor for long or mixed requests.", problem: missingCLI("claude"))
@@ -27,7 +29,7 @@ struct AgentsSettings: View {
             OpenRouterKeySection()
         }
         .formStyle(.grouped)
-        .frame(minHeight: 620)
+        .frame(minHeight: 760)
         .onAppear(perform: load)
         .onChange(of: model.settings) { load() }
         .onChange(of: agents) { _, updated in save(updated) }
