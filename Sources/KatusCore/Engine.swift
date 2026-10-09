@@ -127,6 +127,15 @@ public actor Engine {
         return job
     }
 
+    /// Transcribes speech locally, biased towards the user's vocabulary.
+    public func transcribe(wav: Data) async throws -> String {
+        let instructions = """
+        Transcribe exactly what is spoken. The speaker usually talks in Brazilian Portuguese and may mix in English terms. \
+        Reply with the transcription only. Words that may appear: \(config.vocabulary.joined(separator: ", ")).
+        """
+        return try await omlx.transcribe(model: config.models.transcriber, wav: wav, instructions: instructions)
+    }
+
     @discardableResult
     public func cancel(_ jobID: String) -> Bool {
         guard let run = runs[jobID] else { return false }

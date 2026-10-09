@@ -10,6 +10,7 @@ public enum Operation: String, Codable, Sendable {
     case status
     case decisions
     case correct
+    case transcribe
 }
 
 public struct Request: Codable, Sendable {
@@ -25,6 +26,8 @@ public struct Request: Codable, Sendable {
     public var follow: Bool?
     public var limit: Int?
     public var decisionID: Int64?
+    /// Base64 WAV for `transcribe`.
+    public var audio: String?
 
     public init(op: Operation) { self.op = op }
 }
@@ -45,6 +48,7 @@ public struct Response: Codable, Sendable {
     public var events: [Event]?
     public var decisions: [Decision]?
     public var status: EngineStatus?
+    public var text: String?
 
     public init(kind: ResponseKind) { self.kind = kind }
 

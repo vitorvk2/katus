@@ -11,6 +11,8 @@ public struct Config: Codable, Sendable {
 
     public struct Models: Codable, Sendable {
         public var gatekeeper: String
+        /// Speech to text; Gemma 4 E2B takes audio natively, so it doubles as the transcriber.
+        public var transcriber: String
         public var local: String
         public var heavy: String
         public var openrouter: String
@@ -50,6 +52,7 @@ public struct Config: Codable, Sendable {
         openrouterURL: "https://openrouter.ai/api/v1",
         models: Models(
             gatekeeper: "mlx-community--gemma-4-e2b-it-4bit",
+            transcriber: "mlx-community--gemma-4-e2b-it-4bit",
             local: "mlx-community--gemma-4-e2b-it-4bit",
             heavy: "mlx-community--gemma-4-e4b-it-4bit",
             openrouter: "openrouter/free",

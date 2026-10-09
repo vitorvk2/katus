@@ -113,6 +113,28 @@ public struct OpenAIClient: Sendable {
         }
     }
 
+    /// Speech to text through a chat model that accepts audio input (WAV).
+    public func transcribe(model: String, wav: Data, instructions: String, timeout: TimeInterval = 120) async throws -> String {
+        let content: JSONValue = .array([
+            .object(["type": .string("input_audio"),
+                     "input_audio": .object(["data": .string(wav.base64EncodedString()), "format": .string("wav")])]),
+            .object(["type": .string("text"), "text": .string(instructions)]),
+        ])
+        let body: JSONValue = .object([
+            "model": .string(model),
+            "messages": .array([.object(["role": .string("user"), "content": content])]),
+            "max_tokens": .number(1024),
+            "temperature": .number(0),
+        ])
+        let req = try request("chat/completions", body: body, timeout: timeout)
+        let (data, response) = try await URLSession.shared.data(for: req)
+        try await Self.check(response) { String(decoding: data, as: UTF8.self) }
+        guard let text = JSONValue.parse(data)?["choices"]?.array?.first?["message"]?["content"]?.string else {
+            throw KatusError("unexpected transcription response")
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     public func models(timeout: TimeInterval = 3) async throws -> [String] {
         let req = try request("models", body: nil, timeout: timeout)
         let (data, response) = try await URLSession.shared.data(for: req)
