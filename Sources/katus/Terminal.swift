@@ -76,6 +76,9 @@ struct LiveRenderer {
         case .error:
             breakLine()
             Terminal.err(Terminal.paint("✗ \(event.text ?? "")", "31") + "\n")
+        case .proposal:
+            breakLine()
+            Terminal.err(Terminal.dim("  memories proposed for review: katus memory review") + "\n")
         case .input, .session, .usage, .status, .capsule:
             break
         }

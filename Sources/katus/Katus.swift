@@ -9,8 +9,8 @@ struct Katus: AsyncParsableCommand {
         abstract: "Routes each request to the right agent: local models, Claude, Codex, agy or OpenRouter.",
         version: Engine.version,
         subcommands: [
-            Ask.self, Jobs.self, Show.self, Cancel.self, Status.self,
-            Decisions.self, Correct.self, Daemon.self, Install.self, Uninstall.self,
+            Ask.self, Jobs.self, Show.self, Cancel.self, Status.self, Decisions.self, Correct.self,
+            Memory.self, MCP.self, Daemon.self, Install.self, Uninstall.self,
         ],
         defaultSubcommand: Ask.self
     )
@@ -177,6 +177,8 @@ struct Show: AsyncParsableCommand {
                 print("\(time) ! \(event.text ?? "")")
             case .error:
                 print("\(time) ✗ \(event.text ?? "")")
+            case .proposal:
+                print("\(time) memories proposed for review")
             case .usage, .session, .text, .status, .capsule:
                 continue
             }
@@ -216,6 +218,9 @@ struct Status: AsyncParsableCommand {
         for name in ["claude", "codex", "agy"] { print("\(name): \(ok(status.agents[name] ?? false))") }
         print("openrouter: \(status.openRouter ? "key found" : "no key (requests fall back to agy)")")
         print("running: \(status.running.isEmpty ? "nothing" : status.running.joined(separator: ", "))")
+        if let memory = status.memory {
+            print("memory: \(memory.notes) notes, \(memory.chunks) sections, \(memory.embedded) embedded")
+        }
     }
 }
 
