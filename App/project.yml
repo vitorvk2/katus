@@ -52,7 +52,8 @@ targets:
         MARKETING_VERSION: "0.2.0"
         CURRENT_PROJECT_VERSION: "1"
         CODE_SIGN_STYLE: Automatic
-        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_IDENTITY: Apple Development
+        DEVELOPMENT_TEAM: ${KATUS_TEAM}
         ENABLE_HARDENED_RUNTIME: YES
         ENABLE_APP_SANDBOX: NO
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
