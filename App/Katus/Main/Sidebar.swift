@@ -12,6 +12,9 @@ struct Sidebar: View {
             Section {
                 Label("New job", systemImage: "square.and.pencil")
                     .tag(SidebarItem.newJob)
+                Label("Memory", systemImage: "brain")
+                    .badge(model.proposals.count)
+                    .tag(SidebarItem.memory)
                 Label("Routing log", systemImage: "arrow.triangle.branch")
                     .tag(SidebarItem.routing)
             }

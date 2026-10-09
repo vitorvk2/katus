@@ -27,7 +27,7 @@ struct TimelineItem: Identifiable {
                 if JobStatus(rawValue: event.text ?? "") == .cancelled {
                     items.append(TimelineItem(event: event, rail: rail, index: index))
                 }
-            case .session, .usage, .text, .capsule:
+            case .session, .usage, .text, .capsule, .proposal:
                 continue
             }
         }

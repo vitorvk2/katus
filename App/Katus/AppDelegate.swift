@@ -35,7 +35,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #if DEBUG
             if url.host() == "snapshot", let folder = items.first(where: { $0.name == "dir" })?.value {
                 if let job = items.first(where: { $0.name == "job" })?.value {
-                    model.selection = job == "routing" ? .routing : .job(job)
+                    model.selection = switch job {
+                    case "routing": .routing
+                    case "memory": .memory
+                    case "new": .newJob
+                    default: .job(job)
+                    }
                     openMainWindow?()
                 }
                 if items.contains(where: { $0.name == "panel" }) { panel.revealForSnapshot() }

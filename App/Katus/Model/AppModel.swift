@@ -14,6 +14,10 @@ final class AppModel {
     private(set) var status: EngineStatus?
     private(set) var jobs: [Job] = []
     private(set) var decisions: [Decision] = []
+    /// Memories the local model proposed, waiting for a decision.
+    private(set) var proposals: [Proposal] = []
+    /// What agents learned, kept by Katus.
+    private(set) var knowledge: [Knowledge] = []
     /// Stored events per job. Streamed text is not stored; it lives in `liveText` until the reply lands.
     private(set) var timelines: [String: [Event]] = [:]
     private(set) var liveText: [String: String] = [:]
@@ -63,7 +67,7 @@ final class AppModel {
         if let id = event.id, events.contains(where: { $0.id == id }) { return }
         events.append(event)
         timelines[event.jobID] = events
-        if [.status, .decision, .capsule].contains(event.kind) { scheduleRefresh() }
+        if [.status, .decision, .capsule, .proposal].contains(event.kind) { scheduleRefresh() }
     }
 
     /// Bursts of events (a decision, then a status) cause a single refresh.
@@ -86,9 +90,13 @@ final class AppModel {
             async let jobs = link.call(jobsRequest).jobs
             async let decisions = link.call(decisionsRequest).decisions
             async let status = link.call(Request(op: .status)).status
+            async let proposals = link.call(Request(op: .proposals)).proposals
+            async let knowledge = link.call(Request(op: .knowledge)).knowledge
             self.jobs = try await jobs ?? []
             self.decisions = try await decisions ?? []
             self.status = try await status
+            self.proposals = try await proposals ?? []
+            self.knowledge = try await knowledge ?? []
             refreshError = nil
         } catch {
             refreshError = error.localizedDescription
@@ -161,6 +169,53 @@ final class AppModel {
             } catch {
                 actionError = "Could not save the correction: \(error.localizedDescription)"
             }
+        }
+    }
+
+    // MARK: Memory
+
+    func searchMemory(_ query: String, scope: MemoryScope) async throws -> [MemoryHit] {
+        var request = Request(op: .memorySearch)
+        request.query = query
+        request.scope = scope
+        request.limit = 20
+        return try await link.call(request).hits ?? []
+    }
+
+    func readMemory(_ reference: String) async throws -> String {
+        var request = Request(op: .memoryRead)
+        request.path = reference
+        return try await link.call(request).text ?? ""
+    }
+
+    func resolve(_ proposal: Proposal, approve: Bool) {
+        guard let id = proposal.id else { return }
+        proposals.removeAll { $0.id == id }
+        Task {
+            var request = Request(op: .resolveProposal)
+            request.itemID = id
+            request.approve = approve
+            do {
+                _ = try await link.call(request)
+            } catch {
+                actionError = "Could not \(approve ? "save" : "discard") the memory: \(error.localizedDescription)"
+            }
+            await refresh()
+        }
+    }
+
+    func forget(_ entry: Knowledge) {
+        guard let id = entry.id else { return }
+        knowledge.removeAll { $0.id == id }
+        Task {
+            var request = Request(op: .forgetKnowledge)
+            request.itemID = id
+            do {
+                _ = try await link.call(request)
+            } catch {
+                actionError = "Could not delete it: \(error.localizedDescription)"
+            }
+            await refresh()
         }
     }
 

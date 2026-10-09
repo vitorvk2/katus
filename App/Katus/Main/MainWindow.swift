@@ -16,6 +16,8 @@ struct MainWindow: View {
                     .id(id)
             case .routing:
                 RoutingLog()
+            case .memory:
+                MemoryView()
             case .newJob, nil:
                 NewJobView()
             }

@@ -3,4 +3,5 @@ enum SidebarItem: Hashable {
     case newJob
     case job(String)
     case routing
+    case memory
 }
