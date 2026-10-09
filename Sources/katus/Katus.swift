@@ -1,0 +1,257 @@
+import ArgumentParser
+import Foundation
+import KatusCore
+
+@main
+struct Katus: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "katus",
+        abstract: "Routes each request to the right agent: local models, Claude, Codex, agy or OpenRouter.",
+        version: Engine.version,
+        subcommands: [
+            Ask.self, Jobs.self, Show.self, Cancel.self, Status.self,
+            Decisions.self, Correct.self, Daemon.self, Install.self, Uninstall.self,
+        ],
+        defaultSubcommand: Ask.self
+    )
+}
+
+struct Ask: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "ask",
+        abstract: "Send a request (the default command).",
+        discussion: """
+        Start the text with @claude, @codex, @agy, @local, @heavy, @openrouter or @conductor to force a destination. \
+        Add #private to keep the job on local models. Piped stdin is appended to the request.
+        """
+    )
+
+    @Option(name: [.customShort("t"), .customLong("job")], help: "Continue this job (id or unique prefix).")
+    var job: String?
+
+    @Flag(name: [.short, .customLong("continue")], help: "Continue the most recent job.")
+    var continueLatest = false
+
+    @Option(name: [.short, .customLong("agent")], help: "Force a destination.")
+    var agent: String?
+
+    @Flag(name: .customLong("private"), help: "Keep this job on local models.")
+    var isPrivate = false
+
+    @Option(name: .customShort("C"), help: "Working directory for the agent (defaults to the current git repo).")
+    var directory: String?
+
+    @Flag(name: .customLong("detach"), help: "Return right away; the job keeps running in the engine.")
+    var detach = false
+
+    @Argument(parsing: .remaining, help: "The request.")
+    var words: [String] = []
+
+    func run() async throws {
+        var text = words.joined(separator: " ")
+        if let piped = Self.pipedInput(waitForever: text.isEmpty) {
+            text = text.isEmpty ? piped : text + "\n\n" + piped
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ValidationError("Nothing to send. Usage: katus \"your request\"")
+        }
+        var request = Request(op: .submit)
+        request.text = text
+        request.jobID = job
+        request.continueLatest = continueLatest ? true : nil
+        request.isPrivate = isPrivate
+        request.follow = !detach
+        request.cwd = workingDirectory()
+        if let agent {
+            guard let destination = Destination(alias: agent) else { throw ValidationError("Unknown agent: \(agent)") }
+            request.destination = destination
+        }
+
+        let client = try EngineClient()
+        try client.send(request)
+        var renderer = LiveRenderer()
+        for try await response in client.responses() {
+            switch response.kind {
+            case .error:
+                throw KatusError(response.error ?? "engine error")
+            case .ok:
+                if detach, let id = response.job?.id {
+                    Terminal.err("job \(id) started. Follow it with `katus show \(id)`.\n")
+                    return
+                }
+            case .event:
+                if let event = response.event { renderer.render(event) }
+            case .end:
+                guard let job = response.job else { return }
+                let destination = job.lastDestination?.rawValue ?? "-"
+                let summary = "job \(job.id) · \(job.status.rawValue) · \(destination) · continue with: katus -t \(job.id) \"...\""
+                Terminal.err(Terminal.dim(summary) + "\n")
+                if job.status == .failed { throw ExitCode(1) }
+                return
+            }
+        }
+    }
+
+    /// Reads piped stdin. With text already on the command line it only reads when data
+    /// shows up quickly, so an idle inherited pipe (editors, agent shells) never blocks.
+    static func pipedInput(waitForever: Bool) -> String? {
+        guard isatty(STDIN_FILENO) == 0 else { return nil }
+        var info = stat()
+        guard fstat(STDIN_FILENO, &info) == 0 else { return nil }
+        let type = info.st_mode & S_IFMT
+        guard type == S_IFIFO || type == S_IFREG || type == S_IFSOCK else { return nil }
+        if !waitForever && type != S_IFREG {
+            var fds = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+            guard poll(&fds, 1, 500) > 0 else { return nil }
+        }
+        let data = FileHandle.standardInput.readDataToEndOfFile()
+        let text = String(decoding: data, as: UTF8.self)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+    }
+
+    private func workingDirectory() -> String? {
+        let fm = FileManager.default
+        if let directory {
+            let expanded = Paths.expand(directory)
+            let url = expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded)
+                : URL(fileURLWithPath: fm.currentDirectoryPath).appending(path: expanded)
+            return url.standardizedFileURL.path
+        }
+        let current = URL(fileURLWithPath: fm.currentDirectoryPath)
+        return Paths.gitRoot(of: current) != nil ? current.path : nil
+    }
+}
+
+struct Jobs: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "List recent jobs.")
+
+    @Option(name: .shortAndLong, help: "How many jobs to list.")
+    var limit = 20
+
+    func run() async throws {
+        var request = Request(op: .jobs)
+        request.limit = limit
+        let jobs = try await EngineClient().call(request).jobs ?? []
+        if jobs.isEmpty { return print("No jobs yet.") }
+        for job in jobs {
+            let status = job.status.rawValue.padding(toLength: 9, withPad: " ", startingAt: 0)
+            let destination = (job.lastDestination?.rawValue ?? "-").padding(toLength: 10, withPad: " ", startingAt: 0)
+            let time = Terminal.time(job.updatedAt).padding(toLength: 11, withPad: " ", startingAt: 0)
+            print("\(job.id)  \(status) \(destination) \(time) \(job.title)\(job.isPrivate ? "  [private]" : "")")
+        }
+    }
+}
+
+struct Show: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Show a job: capsule and timeline.")
+
+    @Argument(help: "Job id or unique prefix.")
+    var id: String
+
+    @Flag(help: "Print replies in full.")
+    var full = false
+
+    func run() async throws {
+        var request = Request(op: .job)
+        request.jobID = id
+        let response = try await EngineClient().call(request)
+        guard let job = response.job else { throw KatusError("job \(id) not found") }
+        print(Terminal.bold("\(job.title)") + "  \(job.id) · \(job.status.rawValue)\(job.cwd.map { " · \($0)" } ?? "")")
+        if let capsule = job.capsule {
+            print("\n" + Terminal.bold("Capsule") + "\n" + capsule)
+        }
+        print("\n" + Terminal.bold("Timeline"))
+        for event in response.events ?? [] {
+            let time = Terminal.time(event.ts)
+            switch event.kind {
+            case .input:
+                print("\(time) you: \(clip(event.text ?? ""))")
+            case .decision:
+                print("\(time) " + Terminal.decisionLine(event))
+            case .tool:
+                let detail = event.data?["detail"]?.string ?? ""
+                print("\(time)   · \(event.text ?? "tool")\(detail.isEmpty ? "" : ": \(detail)")")
+            case .reply:
+                print("\(time) \(event.destination?.rawValue ?? "agent"): \(full ? (event.text ?? "") : clip(event.text ?? ""))")
+            case .warning:
+                print("\(time) ! \(event.text ?? "")")
+            case .error:
+                print("\(time) ✗ \(event.text ?? "")")
+            case .usage, .session, .text, .status, .capsule:
+                continue
+            }
+        }
+    }
+
+    private func clip(_ text: String) -> String {
+        let flat = text.replacingOccurrences(of: "\n", with: " ")
+        return flat.count > 300 ? String(flat.prefix(297)) + "..." : flat
+    }
+}
+
+struct Cancel: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Cancel a running job.")
+
+    @Argument(help: "Job id or unique prefix.")
+    var id: String
+
+    func run() async throws {
+        var request = Request(op: .cancel)
+        request.jobID = id
+        _ = try await EngineClient().call(request)
+        print("Cancelled \(id).")
+    }
+}
+
+struct Status: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Show the engine status.")
+
+    func run() async throws {
+        guard let status = try await EngineClient().call(Request(op: .status)).status else { return }
+        let ok = { (flag: Bool) in flag ? "ok" : "missing" }
+        print("katus engine \(status.version), up since \(Terminal.time(status.startedAt))")
+        print("oMLX: \(status.omlxOnline ? "online" : "offline")" + (status.omlxOnline ? " (\(status.omlxModels.count) models)" : ""))
+        let gatekeeperFound = status.omlxModels.contains(status.gatekeeperModel)
+        print("gatekeeper: \(status.gatekeeperModel) \(gatekeeperFound ? "" : "(not found in oMLX)")")
+        for name in ["claude", "codex", "agy"] { print("\(name): \(ok(status.agents[name] ?? false))") }
+        print("openrouter: \(status.openRouter ? "key found" : "no key (requests fall back to agy)")")
+        print("running: \(status.running.isEmpty ? "nothing" : status.running.joined(separator: ", "))")
+    }
+}
+
+struct Decisions: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "List recent routing decisions.")
+
+    @Option(name: .shortAndLong, help: "How many decisions to list.")
+    var limit = 20
+
+    func run() async throws {
+        var request = Request(op: .decisions)
+        request.limit = limit
+        for d in try await EngineClient().call(request).decisions ?? [] {
+            let fixed = d.correctedTo.map { " → corrected to \($0.rawValue)" } ?? ""
+            let confidence = d.confidence.map { String(format: "%.2f", $0) } ?? "-"
+            let input = d.input.replacingOccurrences(of: "\n", with: " ").prefix(70)
+            print("#\(d.id ?? 0)  \(d.destination.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)) \(d.stage.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)) \(confidence)  \(input)\(fixed)")
+        }
+    }
+}
+
+struct Correct: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Tell the gatekeeper where a past request should have gone.")
+
+    @Argument(help: "Decision number (see `katus decisions`).")
+    var decision: Int64
+
+    @Argument(help: "The right destination.")
+    var destination: String
+
+    func run() async throws {
+        guard let target = Destination(alias: destination) else { throw ValidationError("Unknown destination: \(destination)") }
+        var request = Request(op: .correct)
+        request.decisionID = decision
+        request.destination = target
+        _ = try await EngineClient().call(request)
+        print("Noted: decision #\(decision) should have gone to \(target.rawValue). The gatekeeper will use it as an example.")
+    }
+}

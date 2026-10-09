@@ -1,0 +1,143 @@
+import Foundation
+
+/// Serves the engine over a Unix socket to the CLI and, later, the app.
+public final class EngineServer: @unchecked Sendable {
+    private let engine: Engine
+    private let path: String
+
+    public init(engine: Engine, path: String = Paths.socket.path) {
+        self.engine = engine
+        self.path = path
+    }
+
+    public func start() throws {
+        signal(SIGPIPE, SIG_IGN)
+        let listener = try UnixSocket.listen(at: path)
+        Thread.detachNewThread { [self] in
+            while let fd = UnixSocket.accept(listener) {
+                let connection = LineConnection(fd: fd)
+                Task { await self.serve(connection) }
+            }
+            Log.error("accept loop ended: \(String(cString: strerror(errno)))")
+        }
+    }
+
+    private func serve(_ connection: LineConnection) async {
+        defer { connection.close() }
+        do {
+            for try await line in connection.lines {
+                guard let request = try? Wire.decoder.decode(Request.self, from: Data(line.utf8)) else {
+                    try connection.send(Response.failure("invalid request"))
+                    continue
+                }
+                do {
+                    try await handle(request, on: connection)
+                } catch {
+                    // A failed write here means the client left, and the outer catch ends the loop.
+                    try connection.send(Response.failure((error as? KatusError)?.message ?? error.localizedDescription))
+                }
+            }
+        } catch {
+            // Client went away mid-stream; nothing to clean up beyond the socket.
+        }
+    }
+
+    private func handle(_ request: Request, on connection: LineConnection) async throws {
+        let store = engine.store
+        switch request.op {
+        case .submit:
+            try await submit(request, on: connection)
+
+        case .jobs:
+            var r = Response(kind: .ok)
+            r.jobs = try store.jobs(limit: request.limit ?? 30)
+            try connection.send(r)
+
+        case .job:
+            let id = try resolve(request.jobID)
+            var r = Response(kind: .ok)
+            r.job = try store.job(id)
+            r.events = try store.events(of: id)
+            try connection.send(r)
+
+        case .cancel:
+            let id = try resolve(request.jobID)
+            guard await engine.cancel(id) else { throw KatusError("job \(id) is not running") }
+            try connection.send(Response(kind: .ok))
+
+        case .status:
+            var r = Response(kind: .ok)
+            r.status = await engine.status()
+            try connection.send(r)
+
+        case .decisions:
+            var r = Response(kind: .ok)
+            r.decisions = try store.decisions(limit: request.limit ?? 30)
+            try connection.send(r)
+
+        case .correct:
+            guard let id = request.decisionID, let destination = request.destination else {
+                throw KatusError("correct needs decisionID and destination")
+            }
+            guard try store.correct(decisionID: id, to: destination) else { throw KatusError("decision \(id) not found") }
+            try connection.send(Response(kind: .ok))
+
+        case .subscribe:
+            let (token, stream) = await engine.hub.subscribe(jobID: request.jobID)
+            defer { Task { await engine.hub.unsubscribe(token) } }
+            try connection.send(Response(kind: .ok))
+            for await event in stream {
+                var r = Response(kind: .event)
+                r.event = event
+                try connection.send(r)
+            }
+        }
+    }
+
+    private func resolve(_ prefix: String?) throws -> String {
+        guard let prefix, !prefix.isEmpty else { throw KatusError("missing job id") }
+        guard let id = try engine.store.resolveJobID(prefix) else { throw KatusError("no unique job matches \(prefix)") }
+        return id
+    }
+
+    private func submit(_ request: Request, on connection: LineConnection) async throws {
+        guard let text = request.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw KatusError("empty request")
+        }
+        var jobID = Job.newID()
+        var isNew = true
+        if let prefix = request.jobID {
+            jobID = try resolve(prefix)
+            isNew = false
+        } else if request.continueLatest == true {
+            guard let latest = try engine.store.latestJob() else { throw KatusError("there is no job to continue") }
+            jobID = latest.id
+            isNew = false
+        }
+        let follow = request.follow ?? true
+        // Subscribe before submitting so the follower never misses the first events.
+        let subscription = follow ? await engine.hub.subscribe(jobID: jobID) : nil
+        let job: Job
+        do {
+            job = try await engine.submit(Submission(text: text, jobID: jobID, isNew: isNew, destination: request.destination,
+                                                     isPrivate: request.isPrivate ?? false, cwd: request.cwd))
+        } catch {
+            if let (token, _) = subscription { await engine.hub.unsubscribe(token) }
+            throw KatusError(error.localizedDescription)
+        }
+        var accepted = Response(kind: .ok)
+        accepted.job = job
+        try connection.send(accepted)
+        guard let (token, stream) = subscription else { return }
+        defer { Task { await engine.hub.unsubscribe(token) } }
+        for await event in stream {
+            var r = Response(kind: .event)
+            r.event = event
+            try connection.send(r)
+            if event.kind == .status, let status = event.text.flatMap(JobStatus.init(rawValue:)), status.isFinal { break }
+        }
+        var end = Response(kind: .end)
+        end.job = try engine.store.job(jobID)
+        try connection.send(end)
+    }
+}

@@ -1,0 +1,90 @@
+import Foundation
+import KatusCore
+
+/// Terminal output: the reply goes to stdout, everything about the run goes to stderr,
+/// so `katus ... > file` captures only the answer.
+enum Terminal {
+    static let colorOut = isatty(STDOUT_FILENO) == 1
+    static let colorErr = isatty(STDERR_FILENO) == 1
+
+    static func paint(_ text: String, _ code: String, err: Bool = true) -> String {
+        (err ? colorErr : colorOut) ? "\u{1B}[\(code)m\(text)\u{1B}[0m" : text
+    }
+
+    static func dim(_ text: String) -> String { paint(text, "2") }
+    static func bold(_ text: String, err: Bool = false) -> String { paint(text, "1", err: err) }
+
+    static func out(_ text: String) {
+        FileHandle.standardOutput.write(Data(text.utf8))
+    }
+
+    static func err(_ text: String) {
+        FileHandle.standardError.write(Data(text.utf8))
+    }
+
+    static func time(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "dd/MM HH:mm"
+        return f.string(from: date)
+    }
+
+    static func decisionLine(_ event: Event) -> String {
+        let data = event.data
+        var parts = ["→ \(event.destination?.rawValue ?? "?")"]
+        if let stage = data?["stage"]?.string { parts.append(stage) }
+        if let confidence = data?["confidence"]?.double { parts.append(String(format: "%.2f", confidence)) }
+        if let ms = data?["latencyMs"]?.int { parts.append("\(ms) ms") }
+        var line = parts.joined(separator: " · ")
+        if let reason = event.text, !reason.isEmpty { line += " · \(reason)" }
+        if let id = data?["decisionID"]?.int { line += " · #\(id)" }
+        return line
+    }
+}
+
+/// Renders a followed job as it runs.
+struct LiveRenderer {
+    private var printedText = false
+    private var midLine = false
+
+    mutating func render(_ event: Event) {
+        switch event.kind {
+        case .decision:
+            breakLine()
+            Terminal.err(Terminal.dim(Terminal.decisionLine(event)) + "\n")
+        case .text:
+            guard var text = event.text else { return }
+            // At the start of a line (e.g. right after a tool line) leading blank lines are just noise.
+            if !midLine { text = String(text.drop(while: \.isNewline)) }
+            guard !text.isEmpty else { return }
+            Terminal.out(text)
+            printedText = true
+            midLine = !text.hasSuffix("\n")
+        case .tool:
+            breakLine()
+            let detail = event.data?["detail"]?.string ?? ""
+            Terminal.err(Terminal.dim("  · \(event.text ?? "tool")\(detail.isEmpty ? "" : ": \(detail)")") + "\n")
+        case .reply:
+            if !printedText, let text = event.text {
+                Terminal.out(text)
+                midLine = !text.hasSuffix("\n")
+            }
+            breakLine()
+            printedText = false
+        case .warning:
+            breakLine()
+            Terminal.err(Terminal.paint("! \(event.text ?? "")", "33") + "\n")
+        case .error:
+            breakLine()
+            Terminal.err(Terminal.paint("✗ \(event.text ?? "")", "31") + "\n")
+        case .input, .session, .usage, .status, .capsule:
+            break
+        }
+    }
+
+    private mutating func breakLine() {
+        if midLine {
+            Terminal.out("\n")
+            midLine = false
+        }
+    }
+}
