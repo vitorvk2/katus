@@ -63,7 +63,8 @@ struct Install: ParsableCommand {
             try fm.copyItem(at: source, to: target)
         }
         try Paths.ensure()
-        _ = try Config.load()
+        let config = try Config.load()
+        sign(target, identity: config.signingIdentity)
 
         let log = Paths.logs.appending(path: "engine.log").path
         let plist: [String: Any] = [
@@ -94,6 +95,24 @@ struct Install: ParsableCommand {
         print("Installed \(target.path) and started \(LaunchAgent.label).")
         print("Config: \(Paths.config.path)")
         print("Logs:   \(log)")
+    }
+}
+
+extension Install {
+    /// The engine launches the agents, so macOS attributes their file access to it. An ad hoc
+    /// signature changes with every build and loses those grants; a developer identity keeps them.
+    private func sign(_ binary: URL, identity: String) {
+        guard !identity.isEmpty else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = ["--force", "--sign", identity, "--identifier", LaunchAgent.label, binary.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        if ChildProcess.runToEnd(process, timeout: 60) == 0 {
+            print("Signed with \"\(identity)\".")
+        } else {
+            print("Could not sign with \"\(identity)\"; macOS may ask again for folder access after updates.")
+        }
     }
 }
 

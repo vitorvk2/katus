@@ -66,6 +66,9 @@ public struct Config: Codable, Sendable {
     public var agy: CLI
     public var memory: Memory
     public var maxConcurrentAgents: Int
+    /// Code signing identity for the installed engine. A stable signature keeps macOS privacy
+    /// grants (Documents, iCloud Drive) across updates; agents inherit them. Empty skips signing.
+    public var signingIdentity: String
     public var profile: String
     public var vocabulary: [String]
 
@@ -95,6 +98,7 @@ public struct Config: Codable, Sendable {
             proposeMemories: true
         ),
         maxConcurrentAgents: 3,
+        signingIdentity: "Apple Development",
         profile: "The user is a software developer. Always answer in Brazilian Portuguese, direct and technical.",
         vocabulary: ["Katus", "Codex", "Claude", "agy", "Gemini", "Notion", "Obsidian", "oMLX"]
     )
