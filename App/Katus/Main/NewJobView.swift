@@ -1,0 +1,86 @@
+import KatusCore
+import SwiftUI
+
+/// Starts a job from the main window. Like the panel, a new job begins with no context.
+struct NewJobView: View {
+    @Environment(AppModel.self) private var model
+    @State private var text = ""
+    @State private var destination: Destination?
+    @State private var isPrivate = false
+    @State private var folder: String?
+    @State private var voice = VoiceInput()
+    @State private var sending = false
+    @State private var error: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            TextField("Describe the job. Start with @codex or @claude to pick the agent yourself.",
+                      text: $text, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.title3)
+                .lineLimit(4...14)
+                .focused($focused)
+                .padding(16)
+                .glassEffect(.regular, in: .rect(cornerRadius: Metrics.composerCorner))
+
+            HStack(spacing: 14) {
+                MicButton(isRecording: voice.phase == .recording,
+                          isTranscribing: voice.phase == .transcribing,
+                          level: voice.level,
+                          action: toggleVoice)
+                DestinationPicker(selection: $destination)
+                PrivacyToggle(isPrivate: $isPrivate)
+                FolderPicker(folder: $folder)
+                Spacer()
+                if sending { ProgressView().controlSize(.small) }
+                Button("Start job", action: send)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending)
+            }
+
+            if let message = error ?? voice.error {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+            } else {
+                Text("Each job starts fresh. To build on an earlier one, open it and continue there.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: Metrics.readableWidth)
+        .padding(Metrics.timelineInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, 40)
+        .navigationTitle("New job")
+        .onAppear { focused = true }
+    }
+
+    private func toggleVoice() {
+        Task {
+            guard let heard = await voice.toggle(using: model), !heard.isEmpty else { return }
+            text = text.isEmpty ? heard : text + " " + heard
+        }
+    }
+
+    private func send() {
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty, !sending else { return }
+        sending = true
+        error = nil
+        Task {
+            defer { sending = false }
+            do {
+                let job = try await model.submit(typed, destination: destination, isPrivate: isPrivate, cwd: folder)
+                text = ""
+                destination = nil
+                isPrivate = false
+                model.selection = .job(job.id)
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}

@@ -1,0 +1,60 @@
+name: Katus
+options:
+  bundleIdPrefix: dev.katus
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+packages:
+  KatusKit:
+    path: ..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+targets:
+  Katus:
+    type: application
+    platform: macOS
+    sources:
+      - path: Katus
+    dependencies:
+      - package: KatusKit
+        product: KatusCore
+    info:
+      path: Katus/Info.plist
+      properties:
+        CFBundleName: Katus
+        CFBundleDisplayName: Katus
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.developer-tools
+        NSPrincipalClass: NSApplication
+        NSMicrophoneUsageDescription: Katus listens while you hold the shortcut and transcribes on this Mac.
+        NSAppleEventsUsageDescription: Katus reads the current browser tab and Finder selection to add them as context.
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.katus.app
+            CFBundleURLSchemes: [katus]
+        NSServices:
+          - NSMenuItem:
+              default: Send to Katus
+            NSMessage: sendToKatus
+            NSPortName: Katus
+            NSSendTypes: [public.utf8-plain-text, NSStringPboardType]
+            NSRequiredContext: {}
+    entitlements:
+      path: Katus/Katus.entitlements
+      properties:
+        com.apple.security.device.audio-input: true
+        com.apple.security.automation.apple-events: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.katus.app
+        PRODUCT_NAME: Katus
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: NO
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        DEAD_CODE_STRIPPING: YES
