@@ -29,7 +29,49 @@ private final class TailBuffer: @unchecked Sendable {
     }
 }
 
+/// Exit status delivered by `terminationHandler`. `waitUntilExit` is avoided on purpose:
+/// it spins the calling thread's run loop and, off the main thread, can miss the exit forever.
+private final class ExitStatus: @unchecked Sendable {
+    private let lock = NSLock()
+    private var status: Int32?
+    private var waiter: CheckedContinuation<Int32, Never>?
+
+    func finish(_ value: Int32) {
+        let pending: CheckedContinuation<Int32, Never>? = lock.withLock {
+            status = value
+            defer { waiter = nil }
+            return waiter
+        }
+        pending?.resume(returning: value)
+    }
+
+    func wait() async -> Int32 {
+        await withCheckedContinuation { continuation in
+            let ready: Int32? = lock.withLock {
+                if let status { return status }
+                waiter = continuation
+                return nil
+            }
+            if let ready { continuation.resume(returning: ready) }
+        }
+    }
+}
+
 public enum ChildProcess {
+    /// Runs a short command to completion and returns its exit status, or nil when it
+    /// could not start or outlived `timeout` (it is then terminated).
+    @discardableResult
+    public static func runToEnd(_ process: Process, timeout: TimeInterval = 60) -> Int32? {
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+        guard (try? process.run()) != nil else { return nil }
+        guard done.wait(timeout: .now() + timeout) == .success else {
+            process.terminate()
+            return nil
+        }
+        return process.terminationStatus
+    }
+
     /// Runs an executable and yields its stdout line by line. Cancelling the
     /// consumer terminates the process.
     public static func lines(
@@ -53,8 +95,15 @@ public enum ChildProcess {
             let stderrTail = TailBuffer(limit: 16_384)
             err.fileHandleForReading.readabilityHandler = { handle in
                 let chunk = handle.availableData
-                if !chunk.isEmpty { stderrTail.append(chunk) }
+                // Empty data means EOF; the handler would otherwise keep firing forever.
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                } else {
+                    stderrTail.append(chunk)
+                }
             }
+            let exit = ExitStatus()
+            process.terminationHandler = { finished in exit.finish(finished.terminationStatus) }
 
             do {
                 try process.run()
@@ -77,19 +126,14 @@ public enum ChildProcess {
                         continuation.yield(line)
                     }
                 } catch {}
-                await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                    DispatchQueue.global().async {
-                        process.waitUntilExit()
-                        done.resume()
-                    }
-                }
+                let status = await exit.wait()
                 err.fileHandleForReading.readabilityHandler = nil
                 // Keeps the pipe (and so the descriptor being read) alive until the child is gone.
                 withExtendedLifetime(out) {}
-                if process.terminationStatus == 0 || Task.isCancelled {
+                if status == 0 || Task.isCancelled {
                     continuation.finish()
                 } else {
-                    continuation.finish(throwing: ProcessFailure(exitCode: process.terminationStatus, stderr: stderrTail.text))
+                    continuation.finish(throwing: ProcessFailure(exitCode: status, stderr: stderrTail.text))
                 }
             }
 

@@ -42,9 +42,7 @@ enum LaunchAgent {
         p.arguments = arguments
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return -1 }
-        p.waitUntilExit()
-        return p.terminationStatus
+        return ChildProcess.runToEnd(p, timeout: 30) ?? -1
     }
 }
 

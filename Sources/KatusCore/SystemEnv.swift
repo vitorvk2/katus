@@ -17,10 +17,7 @@ public enum SystemEnv {
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return fallback }
-        let deadline = Date().addingTimeInterval(5)
-        while p.isRunning && Date() < deadline { usleep(20_000) }
-        if p.isRunning { p.terminate(); return fallback }
+        guard ChildProcess.runToEnd(p, timeout: 5) == 0 else { return fallback }
         let path = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         return path.isEmpty ? fallback : path
     }()
