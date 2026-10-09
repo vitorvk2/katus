@@ -1,5 +1,36 @@
 import Foundation
 
+/// The katus MCP server, handed to CLI agents so they can reach the long-term memory.
+public struct MemoryTools: Sendable, Equatable {
+    /// The katus executable (`katus mcp` serves the tools).
+    public var binary: String
+    public var jobID: String
+
+    public init(binary: String, jobID: String) {
+        self.binary = binary
+        self.jobID = jobID
+    }
+
+    /// MCP config in the format Claude Code reads from `--mcp-config`.
+    public var claudeConfig: String {
+        let server: JSONValue = .object([
+            "command": .string(binary),
+            "args": .array([.string("mcp")]),
+            "env": .object(["KATUS_JOB_ID": .string(jobID)]),
+        ])
+        return JSONValue.object(["mcpServers": .object(["katus": server])]).compactText
+    }
+
+    /// Config overrides in the format Codex reads from `-c`. `exec` cannot ask for approval,
+    /// so the server is marked as pre-approved (`approve`); otherwise every call is refused.
+    public var codexOverrides: [String] {
+        ["-c", "mcp_servers.katus.command=\"\(binary)\"",
+         "-c", "mcp_servers.katus.args=[\"mcp\"]",
+         "-c", "mcp_servers.katus.env={ KATUS_JOB_ID = \"\(jobID)\" }",
+         "-c", "mcp_servers.katus.default_tools_approval_mode=\"approve\""]
+    }
+}
+
 public struct AgentRequest: Sendable {
     public var prompt: String
     /// Appended to the agent's own system prompt.
@@ -14,9 +45,11 @@ public struct AgentRequest: Sendable {
     public var jsonSchema: String?
     /// Disables every tool for this run (Claude only).
     public var noTools: Bool
+    /// Long-term memory tools (Claude and Codex).
+    public var memory: MemoryTools?
 
     public init(prompt: String, system: String? = nil, cwd: URL, session: String? = nil, model: String? = nil,
-                history: [ChatMessage] = [], jsonSchema: String? = nil, noTools: Bool = false) {
+                history: [ChatMessage] = [], jsonSchema: String? = nil, noTools: Bool = false, memory: MemoryTools? = nil) {
         self.prompt = prompt
         self.system = system
         self.cwd = cwd
@@ -25,6 +58,7 @@ public struct AgentRequest: Sendable {
         self.history = history
         self.jsonSchema = jsonSchema
         self.noTools = noTools
+        self.memory = memory
     }
 }
 

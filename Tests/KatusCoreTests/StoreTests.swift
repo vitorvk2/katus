@@ -44,4 +44,37 @@ import Testing
         #expect(try store.resolveJobID("j") == nil)
         #expect(try store.resolveJobID("j3") == "j3")
     }
+
+    @Test func knowledgeAppendsToTheSameTitle() throws {
+        let store = try makeStore()
+        let first = try store.remember(title: "Testes do Katus", content: "Rodar fora do sandbox.", jobID: "j1")
+        let again = try store.remember(title: "testes do katus", content: "Usar swift test.", jobID: nil)
+        #expect(first.id == again.id)
+        #expect(again.content == "Rodar fora do sandbox.\n\nUsar swift test.")
+        #expect(try store.knowledge().count == 1)
+        #expect(try store.forget(knowledge: first.id!))
+        #expect(try store.knowledge().isEmpty)
+    }
+
+    @Test func proposalsLeaveTheQueueOnceResolved() throws {
+        let store = try makeStore()
+        let proposal = try store.insert(Proposal(title: "Prefere tópicos", content: "Respostas em tópicos.", aboutUser: true, jobID: "j1"))
+        #expect(try store.pendingProposals().map(\.title) == ["Prefere tópicos"])
+        #expect(try store.isKnownTitle("prefere tópicos"))
+        try store.setStatus(.discarded, proposal: proposal.id!)
+        #expect(try store.pendingProposals().isEmpty)
+        #expect(try !store.isKnownTitle("Prefere tópicos"))
+    }
+
+    @Test func onlyPublicJobsWithCapsulesAreIndexed() throws {
+        let store = try makeStore()
+        var open = Job(id: "a", title: "aberta", isPrivate: false, cwd: nil)
+        open.capsule = "- **Goal:** x"
+        var secret = Job(id: "b", title: "privada", isPrivate: true, cwd: nil)
+        secret.capsule = "- **Goal:** y"
+        try store.save(open)
+        try store.save(secret)
+        try store.save(Job(id: "c", title: "sem cápsula", isPrivate: false, cwd: nil))
+        #expect(try store.jobsWithCapsule().map(\.id) == ["a"])
+    }
 }

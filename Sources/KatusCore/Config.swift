@@ -22,6 +22,7 @@ public struct Config: Codable, Sendable {
         public var agy: String?
         /// Claude model served through Antigravity, used when the Claude quota runs out.
         public var claudeViaAgy: String
+        public var embedding: String
     }
 
     public struct Routing: Codable, Sendable {
@@ -36,6 +37,26 @@ public struct Config: Codable, Sendable {
         public var arguments: [String]
     }
 
+    /// An Obsidian vault the memory reads and, in the allowed folders, writes.
+    public struct Vault: Codable, Sendable {
+        public var name: String
+        public var path: String
+        /// Top-level folders agents may write to; `*` means anywhere.
+        public var writable: [String]
+        /// Folders left out of the index.
+        public var exclude: [String]
+
+        public var url: URL { URL(fileURLWithPath: Paths.expand(path), isDirectory: true) }
+    }
+
+    public struct Memory: Codable, Sendable {
+        /// The user's own vault, their personal brain. Facts about them go to its `memoria/` folder;
+        /// everything about executions (jobs, agent knowledge, proposals) stays in Katus's SQLite.
+        public var vault: Vault
+        /// Let the local model propose memories after each job (they wait for review).
+        public var proposeMemories: Bool
+    }
+
     public var omlx: OMLX
     public var openrouterURL: String
     public var models: Models
@@ -43,6 +64,7 @@ public struct Config: Codable, Sendable {
     public var claude: CLI
     public var codex: CLI
     public var agy: CLI
+    public var memory: Memory
     public var maxConcurrentAgents: Int
     public var profile: String
     public var vocabulary: [String]
@@ -60,12 +82,18 @@ public struct Config: Codable, Sendable {
             conductor: nil,
             codex: nil,
             agy: nil,
-            claudeViaAgy: "claude-opus-5-5-high"
+            claudeViaAgy: "claude-opus-5-5-high",
+            embedding: "mlx-community--embeddinggemma-300m-8bit"
         ),
         routing: Routing(gatekeeperTokenLimit: 4000, minConfidence: 0.55),
         claude: CLI(binary: "~/.local/bin/claude", arguments: ["--permission-mode", "acceptEdits"]),
         codex: CLI(binary: "~/.local/bin/codex", arguments: ["--sandbox", "workspace-write"]),
         agy: CLI(binary: "~/.local/bin/agy", arguments: ["--sandbox", "--dangerously-skip-permissions"]),
+        memory: Memory(
+            vault: Vault(name: "Notes", path: "~/Library/Mobile Documents/com~apple~CloudDocs/Obsidian/Notes",
+                         writable: ["memoria"], exclude: [".obsidian", ".trash", ".claude", "assets", "arquivo"]),
+            proposeMemories: true
+        ),
         maxConcurrentAgents: 3,
         profile: "The user is a software developer. Always answer in Brazilian Portuguese, direct and technical.",
         vocabulary: ["Katus", "Codex", "Claude", "agy", "Gemini", "Notion", "Obsidian", "oMLX"]

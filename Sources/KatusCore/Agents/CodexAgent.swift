@@ -21,6 +21,7 @@ public struct CodexAgent: Agent {
             args += Self.resumeArguments(extraArguments)
         }
         if let model = request.model { args += ["-m", model] }
+        if let memory = request.memory { args += memory.codexOverrides }
         args.append("-")
         // Codex has no system prompt flag; extra context rides on top of the prompt.
         var prompt = request.prompt

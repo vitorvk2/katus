@@ -85,6 +85,8 @@ public enum EventKind: String, Codable, Sendable {
     case error
     case status
     case capsule
+    /// The local model proposed memories after this job (text is how many).
+    case proposal
 }
 
 public struct Event: Codable, Sendable, Equatable {
@@ -136,6 +138,44 @@ public struct Decision: Codable, Sendable, Equatable {
         self.reason = reason
         self.latencyMs = latencyMs
         self.ts = .now
+    }
+}
+
+/// Something an agent learned that helps future jobs (how to run a repo's tests, a convention).
+/// Kept by Katus; facts about the user live in their vault instead.
+public struct Knowledge: Codable, Sendable, Equatable, Identifiable {
+    public var id: Int64?
+    public var title: String
+    public var content: String
+    public var jobID: String?
+    public var createdAt: Date
+    public var updatedAt: Date
+}
+
+public enum ProposalStatus: String, Codable, Sendable {
+    case pending
+    case approved
+    case discarded
+}
+
+/// A memory the local model proposed after a job, waiting for the user's decision.
+public struct Proposal: Codable, Sendable, Equatable, Identifiable {
+    public var id: Int64?
+    public var title: String
+    public var content: String
+    /// Approved facts about the user go to their vault; the rest becomes knowledge.
+    public var aboutUser: Bool
+    public var jobID: String?
+    public var createdAt: Date
+    public var status: ProposalStatus
+
+    public init(title: String, content: String, aboutUser: Bool, jobID: String?) {
+        self.title = title
+        self.content = content
+        self.aboutUser = aboutUser
+        self.jobID = jobID
+        self.createdAt = .now
+        self.status = .pending
     }
 }
 

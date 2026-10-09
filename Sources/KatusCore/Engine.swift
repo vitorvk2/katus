@@ -29,6 +29,7 @@ public struct EngineStatus: Codable, Sendable {
     public var running: [String]
     public var agents: [String: Bool]
     public var openRouter: Bool
+    public var memory: MemoryStats?
 }
 
 /// Caps how many CLI agents run at once; each one is a heavy process.
@@ -65,6 +66,7 @@ public actor Engine {
     public nonisolated let hub = EventHub()
     private let router: Router
     private let capsules: CapsuleWriter
+    public nonisolated let memory: MemoryService
     private let agents: [Destination: any Agent]
     private let limiter: Limiter
     private let omlx: OpenAIClient
@@ -96,12 +98,28 @@ public actor Engine {
                              openRouterAvailable: openRouterKey != nil)
         self.capsules = CapsuleWriter(client: omlx, model: config.models.local)
         self.limiter = Limiter(config.maxConcurrentAgents)
+        self.memory = try MemoryService(config: config.memory, store: store, indexPath: Paths.base.appending(path: "memory.sqlite"),
+                                        client: omlx, embeddingModel: config.models.embedding, writerModel: config.models.local)
     }
 
-    /// Loads the gatekeeper so the first request does not pay the model load.
+    /// Loads the gatekeeper so the first request does not pay the model load, then starts indexing memory.
     public func warmUp() async {
         _ = try? await omlx.complete(model: config.models.gatekeeper,
                                      messages: [ChatMessage(role: "user", content: "ok")], maxTokens: 1, timeout: 120)
+        await memory.start()
+    }
+
+    static let memoryInstructions = """
+    Long-term memory: the katus tools reach the user's notes (their Obsidian vault), what agents learned before, \
+    and summaries of earlier jobs. Call memory_search before assuming facts about the user, their projects or earlier work, \
+    and memory_read to open a result. When the user asks you to remember something, or states a lasting preference \
+    or decision, save it with memory_write (about_user true for facts about them, false for knowledge about tools and projects). \
+    job_context returns this job's summary and recent_jobs lists earlier jobs.
+    """
+
+    /// The executable that serves the memory tools (`katus mcp`).
+    private nonisolated var katusBinary: String? {
+        Bundle.main.executableURL?.resolvingSymlinksInPath().path
     }
 
     // MARK: Public API
@@ -158,7 +176,8 @@ public actor Engine {
                 "codex": fm.isExecutableFile(atPath: config.binaryPath(config.codex)),
                 "agy": fm.isExecutableFile(atPath: config.binaryPath(config.agy)),
             ],
-            openRouter: openRouterKey != nil
+            openRouter: openRouterKey != nil,
+            memory: await memory.stats()
         )
     }
 
@@ -204,10 +223,21 @@ public actor Engine {
         }
         runs[jobID] = nil
         await record(Event(jobID: jobID, kind: .status, text: status.rawValue))
-        if status == .done {
-            let request = analysis.text
-            Task { await self.refreshCapsule(jobID: jobID, request: request, reply: reply, destination: handledBy) }
+        let request = analysis.text
+        Task {
+            if status == .done {
+                await self.refreshCapsule(jobID: jobID, request: request, reply: reply, destination: handledBy)
+            }
+            await self.archive(jobID)
         }
+    }
+
+    /// Makes the job's capsule searchable and lets the local model propose memories.
+    private func archive(_ jobID: String) async {
+        await memory.refreshJobs()
+        guard let job = try? store.job(jobID), job.status == .done, let events = try? store.events(of: jobID) else { return }
+        let queued = await memory.proposeMemories(after: job, events: events)
+        if queued > 0 { await record(Event(jobID: jobID, kind: .proposal, text: String(queued))) }
     }
 
     // MARK: Agents
@@ -247,8 +277,14 @@ public actor Engine {
                 }
             }
         }
+        // Claude and Codex get the memory tools per run; agy only takes MCP servers globally.
+        var tools: MemoryTools?
+        if destination == .claude || destination == .codex, let binary = katusBinary {
+            tools = MemoryTools(binary: binary, jobID: jobID)
+            system += "\n\n" + Self.memoryInstructions
+        }
         let request = AgentRequest(prompt: prompt, system: system, cwd: try workingDirectory(job), session: session,
-                                   model: model ?? config.model(for: destination), history: history)
+                                   model: model ?? config.model(for: destination), history: history, memory: tools)
         do {
             let result = try await gated(destination) {
                 try await self.consume(agent.run(request), jobID: jobID, destination: destination)

@@ -135,6 +135,19 @@ public struct OpenAIClient: Sendable {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Embeddings for each input, in order.
+    public func embed(model: String, inputs: [String], timeout: TimeInterval = 120) async throws -> [[Float]] {
+        let body: JSONValue = .object(["model": .string(model), "input": .array(inputs.map { .string($0) })])
+        let req = try request("embeddings", body: body, timeout: timeout)
+        let (data, response) = try await URLSession.shared.data(for: req)
+        try await Self.check(response) { String(decoding: data, as: UTF8.self) }
+        guard let items = JSONValue.parse(data)?["data"]?.array else { throw KatusError("unexpected embeddings response") }
+        let ordered = items.sorted { ($0["index"]?.int ?? 0) < ($1["index"]?.int ?? 0) }
+        let vectors = ordered.compactMap { $0["embedding"]?.array?.compactMap { $0.double.map(Float.init) } }
+        guard vectors.count == inputs.count else { throw KatusError("expected \(inputs.count) embeddings, got \(vectors.count)") }
+        return vectors
+    }
+
     public func models(timeout: TimeInterval = 3) async throws -> [String] {
         let req = try request("models", body: nil, timeout: timeout)
         let (data, response) = try await URLSession.shared.data(for: req)

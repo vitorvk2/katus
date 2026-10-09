@@ -11,6 +11,14 @@ public enum Operation: String, Codable, Sendable {
     case decisions
     case correct
     case transcribe
+    case memorySearch
+    case memoryRead
+    case memoryWrite
+    case memorySync
+    case proposals
+    case resolveProposal
+    case knowledge
+    case forgetKnowledge
 }
 
 public struct Request: Codable, Sendable {
@@ -28,6 +36,17 @@ public struct Request: Codable, Sendable {
     public var decisionID: Int64?
     /// Base64 WAV for `transcribe`.
     public var audio: String?
+    // Memory
+    public var query: String?
+    public var scope: MemoryScope?
+    /// Vault-qualified note, e.g. `Notes/memoria/Perfil.md`.
+    public var path: String?
+    public var title: String?
+    public var content: String?
+    public var aboutUser: Bool?
+    public var approve: Bool?
+    /// Proposal or knowledge id.
+    public var itemID: Int64?
 
     public init(op: Operation) { self.op = op }
 }
@@ -49,6 +68,10 @@ public struct Response: Codable, Sendable {
     public var decisions: [Decision]?
     public var status: EngineStatus?
     public var text: String?
+    public var hits: [MemoryHit]?
+    public var proposals: [Proposal]?
+    public var knowledge: [Knowledge]?
+    public var memory: MemoryStats?
 
     public init(kind: ResponseKind) { self.kind = kind }
 

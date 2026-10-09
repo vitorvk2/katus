@@ -29,6 +29,16 @@ extension AgentSession: FetchableRecord, PersistableRecord {
     public static let databaseTableName = "agentSession"
 }
 
+extension Knowledge: FetchableRecord, MutablePersistableRecord {
+    public static let databaseTableName = "knowledge"
+    public mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
+}
+
+extension Proposal: FetchableRecord, MutablePersistableRecord {
+    public static let databaseTableName = "proposal"
+    public mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
+}
+
 /// One past exchange of a job, rebuilt from its events.
 public struct Turn: Sendable, Equatable {
     public var input: String
@@ -90,6 +100,25 @@ public final class Store: Sendable {
                 t.column("session", .text).notNull()
                 t.column("updatedAt", .datetime).notNull()
                 t.primaryKey(["jobID", "destination"])
+            }
+        }
+        migrator.registerMigration("v2-memory") { db in
+            try db.create(table: "knowledge") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("title", .text).notNull().unique().collate(.nocase)
+                t.column("content", .text).notNull()
+                t.column("jobID", .text)
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(table: "proposal") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("title", .text).notNull()
+                t.column("content", .text).notNull()
+                t.column("aboutUser", .boolean).notNull()
+                t.column("jobID", .text)
+                t.column("createdAt", .datetime).notNull()
+                t.column("status", .text).notNull().indexed()
             }
         }
         try migrator.migrate(db)
@@ -172,6 +201,73 @@ public final class Store: Sendable {
             try AgentSession.filter(Column("jobID") == jobID && Column("destination") == destination.rawValue)
                 .fetchOne(db)?.session
         }
+    }
+
+    // MARK: Knowledge
+
+    public func knowledge() throws -> [Knowledge] {
+        try db.read { try Knowledge.order(Column("updatedAt").desc).fetchAll($0) }
+    }
+
+    public func knowledge(id: Int64) throws -> Knowledge? {
+        try db.read { try Knowledge.fetchOne($0, key: id) }
+    }
+
+    /// Adds knowledge, or appends to the entry with the same title.
+    @discardableResult
+    public func remember(title: String, content: String, jobID: String?) throws -> Knowledge {
+        try db.write { db in
+            if var existing = try Knowledge.filter(Column("title").collating(.nocase) == title).fetchOne(db) {
+                existing.content += "\n\n" + content
+                existing.updatedAt = .now
+                try existing.update(db)
+                return existing
+            }
+            var entry = Knowledge(id: nil, title: title, content: content, jobID: jobID, createdAt: .now, updatedAt: .now)
+            try entry.insert(db)
+            return entry
+        }
+    }
+
+    public func forget(knowledge id: Int64) throws -> Bool {
+        try db.write { try Knowledge.deleteOne($0, key: id) }
+    }
+
+    // MARK: Proposals
+
+    @discardableResult
+    public func insert(_ proposal: Proposal) throws -> Proposal {
+        var p = proposal
+        try db.write { try p.insert($0) }
+        return p
+    }
+
+    public func pendingProposals() throws -> [Proposal] {
+        try db.read { try Proposal.filter(Column("status") == ProposalStatus.pending.rawValue).order(Column("id")).fetchAll($0) }
+    }
+
+    public func proposal(id: Int64) throws -> Proposal? {
+        try db.read { try Proposal.fetchOne($0, key: id) }
+    }
+
+    public func setStatus(_ status: ProposalStatus, proposal id: Int64) throws {
+        try db.write { db in
+            try db.execute(sql: "UPDATE proposal SET status = ? WHERE id = ?", arguments: [status.rawValue, id])
+        }
+    }
+
+    /// Titles already proposed or known, compared case-insensitively.
+    public func isKnownTitle(_ title: String) throws -> Bool {
+        try db.read { db in
+            let proposals = try Proposal.filter(Column("title").collating(.nocase) == title && Column("status") != ProposalStatus.discarded.rawValue).fetchCount(db)
+            let knowledge = try Knowledge.filter(Column("title").collating(.nocase) == title).fetchCount(db)
+            return proposals + knowledge > 0
+        }
+    }
+
+    /// Non-private jobs that have a capsule, for the memory index.
+    public func jobsWithCapsule() throws -> [Job] {
+        try db.read { try Job.filter(Column("capsule") != nil && Column("isPrivate") == false).fetchAll($0) }
     }
 
     // MARK: Decisions

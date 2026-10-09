@@ -5,13 +5,10 @@ public struct ClaudeAgent: Agent {
     public let destination: Destination = .claude
     let binary: String
     let extraArguments: [String]
-    /// Extra MCP config files handed to every run.
-    let mcpConfigs: [String]
 
-    public init(binary: String, extraArguments: [String], mcpConfigs: [String] = []) {
+    public init(binary: String, extraArguments: [String]) {
         self.binary = binary
         self.extraArguments = extraArguments
-        self.mcpConfigs = mcpConfigs
     }
 
     public func run(_ request: AgentRequest) -> AsyncThrowingStream<AgentEvent, Error> {
@@ -24,7 +21,10 @@ public struct ClaudeAgent: Agent {
             args += ["--tools", ""]
         } else {
             args += extraArguments
-            if !mcpConfigs.isEmpty { args += ["--mcp-config"] + mcpConfigs }
+            if let memory = request.memory {
+                // Print mode cannot ask for permission, so the memory tools are allowed up front.
+                args += ["--mcp-config", memory.claudeConfig, "--allowedTools", "mcp__katus"]
+            }
         }
         // The prompt goes through stdin so large inputs never hit the argv limit.
         return runCLI(executable: binary, arguments: args, cwd: request.cwd,

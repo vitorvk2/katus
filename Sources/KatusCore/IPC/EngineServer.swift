@@ -82,6 +82,55 @@ public final class EngineServer: @unchecked Sendable {
             guard try store.correct(decisionID: id, to: destination) else { throw KatusError("decision \(id) not found") }
             try connection.send(Response(kind: .ok))
 
+        case .memorySearch:
+            guard let query = request.query, !query.isEmpty else { throw KatusError("memorySearch needs a query") }
+            var r = Response(kind: .ok)
+            r.hits = await engine.memory.search(query, scope: request.scope ?? .all, limit: request.limit ?? 8)
+            try connection.send(r)
+
+        case .memoryRead:
+            guard let path = request.path else { throw KatusError("memoryRead needs a path") }
+            var r = Response(kind: .ok)
+            r.text = try await engine.memory.read(path)
+            try connection.send(r)
+
+        case .memoryWrite:
+            guard let title = request.title, let content = request.content else {
+                throw KatusError("memoryWrite needs a title and content")
+            }
+            var r = Response(kind: .ok)
+            r.text = try await engine.memory.write(title: title, content: content, aboutUser: request.aboutUser ?? false,
+                                                   jobID: request.jobID)
+            try connection.send(r)
+
+        case .memorySync:
+            await engine.memory.sync()
+            var r = Response(kind: .ok)
+            r.memory = await engine.memory.stats()
+            try connection.send(r)
+
+        case .proposals:
+            var r = Response(kind: .ok)
+            r.proposals = await engine.memory.proposals()
+            try connection.send(r)
+
+        case .resolveProposal:
+            guard let id = request.itemID, let approve = request.approve else {
+                throw KatusError("resolveProposal needs itemID and approve")
+            }
+            try await engine.memory.resolve(proposal: id, approve: approve)
+            try connection.send(Response(kind: .ok))
+
+        case .knowledge:
+            var r = Response(kind: .ok)
+            r.knowledge = await engine.memory.knowledge()
+            try connection.send(r)
+
+        case .forgetKnowledge:
+            guard let id = request.itemID else { throw KatusError("forgetKnowledge needs itemID") }
+            try await engine.memory.forget(knowledge: id)
+            try connection.send(Response(kind: .ok))
+
         case .transcribe:
             guard let audio = request.audio, let wav = Data(base64Encoded: audio) else {
                 throw KatusError("transcribe needs base64 WAV audio")
