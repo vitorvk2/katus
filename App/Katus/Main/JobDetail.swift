@@ -43,24 +43,38 @@ struct JobDetail: View {
         .navigationTitle(job?.title ?? "Job")
         .navigationSubtitle(job.map(Self.subtitle) ?? "")
         .toolbar {
-            Picker("View", selection: Binding(get: { model.showsDesk(jobID) }, set: { model.deskJobs[jobID] = $0 })) {
-                Text("Timeline").tag(false)
-                Text("Desk").tag(true)
+            // The view switch sits in the middle, like other macOS view modes; actions stay on the job's
+            // side, and the inspector's toggle moves into the inspector while it is open.
+            ToolbarItem(placement: .principal) {
+                Picker("View", selection: Binding(get: { model.showsDesk(jobID) }, set: { model.deskJobs[jobID] = $0 })) {
+                    Text("Timeline").tag(false)
+                    Text("Desk").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
+                .help("Show the job as a timeline, or as a grid of its agents and terminals")
             }
-            .pickerStyle(.segmented)
-            .help("Show the job as a timeline, or as a grid of its agents and terminals")
-            if desk {
-                Button("New Terminal", systemImage: "plus.rectangle.on.rectangle", action: openShell)
-                    .help("Open a shell in this job's folder")
+            ToolbarItemGroup(placement: .primaryAction) {
+                if desk {
+                    Button("New Terminal", systemImage: "plus.rectangle.on.rectangle", action: openShell)
+                        .help("Open a shell in this job's folder")
+                }
+                if job?.status == .running {
+                    Button("Stop", systemImage: "stop.fill", action: stop)
+                }
+                if !showInspector {
+                    Button("Inspector", systemImage: "sidebar.right", action: toggleInspector)
+                }
             }
-            if job?.status == .running {
-                Button("Stop", systemImage: "stop.fill", action: stop)
-            }
-            Button("Inspector", systemImage: "sidebar.right", action: toggleInspector)
         }
         .inspector(isPresented: $showInspector) {
             Inspector(jobID: jobID)
                 .inspectorColumnWidth(min: 240, ideal: 290, max: 380)
+                .toolbar {
+                    Spacer()
+                    Button("Inspector", systemImage: "sidebar.right", action: toggleInspector)
+                        .help("Hide the inspector")
+                }
         }
         .task(id: jobID) { await model.loadTimeline(jobID) }
     }

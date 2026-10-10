@@ -33,8 +33,8 @@ struct TranscriptTerminal: NSViewRepresentable {
             guard cols >= 20 else { return }
             let bytes = Array(transcript.utf8)
             if cols != width || bytes.count < fed {
-                // Reset, then hide the cursor: nobody types into a transcript.
-                view.feed(text: "\u{1B}c\u{1B}[?25l")
+                // Clear screen and scrollback, then hide the cursor: nobody types into a transcript.
+                view.feed(text: "\u{1B}[0m\u{1B}[2J\u{1B}[3J\u{1B}[H\u{1B}[?25l")
                 fed = 0
                 width = cols
             }
