@@ -9,11 +9,17 @@ struct TimelineRow: View {
         VStack(alignment: .leading, spacing: 0) {
             switch event.kind {
             case .input:
-                Text(event.requestText)
-                    .font(.title3)
-                    .textSelection(.enabled)
-                    .padding(.top, item.index == 0 ? 0 : 26)
-                    .padding(.bottom, 10)
+                let message = MessageAttachments.split(event.requestText)
+                VStack(alignment: .leading, spacing: 10) {
+                    if !message.text.isEmpty {
+                        Text(message.text)
+                            .font(.title3)
+                            .textSelection(.enabled)
+                    }
+                    if !message.files.isEmpty { AttachmentPreviews(files: message.files) }
+                }
+                .padding(.top, item.index == 0 ? 0 : 26)
+                .padding(.bottom, 10)
             case .decision:
                 DecisionRow(event: event, rail: item.rail)
             case .tool:

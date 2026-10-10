@@ -1,5 +1,3 @@
-import AppKit
-import ImageIO
 import SwiftUI
 
 /// The files attached to a message before it is sent, each with a thumbnail and a button to take it out.
@@ -55,16 +53,6 @@ private struct AttachmentChip: View {
         .padding(4)
         .background(.secondary.opacity(0.1), in: .rect(cornerRadius: 8))
         // Decoded once and small: a whole photo decoded again on every keystroke slows typing down.
-        .task(id: url) { thumbnail = await Self.thumbnail(of: url) }
-    }
-
-    private nonisolated static func thumbnail(of url: URL) async -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 120,
-        ]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        .task(id: url) { thumbnail = await Thumbnail.image(of: url, maxPixels: 120) }
     }
 }

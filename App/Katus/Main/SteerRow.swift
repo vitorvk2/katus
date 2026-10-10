@@ -12,10 +12,14 @@ struct SteerRow: View {
             Label(recipient, systemImage: "arrowshape.turn.up.right.fill")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text(event.text ?? "")
-                .font(.body)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            let message = MessageAttachments.split(event.text ?? "")
+            if !message.text.isEmpty {
+                Text(message.text)
+                    .font(.body)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !message.files.isEmpty { AttachmentPreviews(files: message.files) }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
