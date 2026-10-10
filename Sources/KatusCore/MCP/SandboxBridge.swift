@@ -6,13 +6,13 @@ import Foundation
 /// opens with the token of a run Katus started and gets a `katus mcp` serving that run's job; any
 /// other connection is closed at once.
 public final class SandboxBridge: @unchecked Sendable {
-    public typealias Command = @Sendable (_ job: String, _ run: String) -> (executable: String, arguments: [String],
-                                                                           environment: [String: String])
+    public typealias Command = @Sendable (_ job: String, _ run: String, _ orchestrator: Bool)
+        -> (executable: String, arguments: [String], environment: [String: String])
 
     private let lock = NSLock()
     private var listener: Int32 = -1
     private var listening = 0
-    private var runs: [String: (job: String, run: String)] = [:]
+    private var runs: [String: (job: String, run: String, orchestrator: Bool)] = [:]
     private let command: Command
 
     public init(command: @escaping Command) {
@@ -61,10 +61,11 @@ public final class SandboxBridge: @unchecked Sendable {
         }
     }
 
-    /// A token for one run; it opens the bridge to that run's job until it is withdrawn.
-    public func register(job: String, run: String) -> String {
+    /// A token for one run; it opens the bridge to that run's job until it is withdrawn. A conductor's
+    /// token also opens the tools to delegate.
+    public func register(job: String, run: String, orchestrator: Bool = false) -> String {
         let token = UUID().uuidString + UUID().uuidString
-        lock.withLock { runs[token] = (job, run) }
+        lock.withLock { runs[token] = (job, run, orchestrator) }
         return token
     }
 
@@ -105,7 +106,7 @@ public final class SandboxBridge: @unchecked Sendable {
         wait = timeval(tv_sec: 0, tv_usec: 0)
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
 
-        let spec = command(owner.job, owner.run)
+        let spec = command(owner.job, owner.run, owner.orchestrator)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: spec.executable)
         process.arguments = spec.arguments

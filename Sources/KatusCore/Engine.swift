@@ -171,8 +171,10 @@ public actor Engine {
                                         client: omlx, embeddingModel: config.models.embedding, writerModel: config.models.local)
         // The bridge serves each run with `katus mcp`, as the engine hands it to agents on the Mac.
         let katus = Bundle.main.executableURL?.resolvingSymlinksInPath().path ?? "katus"
-        self.bridge = SandboxBridge { job, run in
-            (katus, ["mcp"], SystemEnv.forChildren().merging(["KATUS_JOB_ID": job, "KATUS_RUN_ID": run]) { $1 })
+        self.bridge = SandboxBridge { job, run, orchestrator in
+            var environment = SystemEnv.forChildren().merging(["KATUS_JOB_ID": job, "KATUS_RUN_ID": run]) { $1 }
+            if orchestrator { environment["KATUS_ORCHESTRATOR"] = "1" }
+            return (katus, ["mcp"], environment)
         }
     }
 
@@ -233,11 +235,11 @@ public actor Engine {
         }
     }
 
-    /// The agents a sandboxed job can use: the CLIs that run in the container, and the models that run
-    /// no commands. Claude needs its own token there; agy has no Linux build.
+    /// The agents a sandboxed job can use: every one. The CLIs run in the container, the models that run
+    /// no commands stay as they are; Claude (and the conductor, which is Claude) needs its own token there.
     var sandboxAgents: Set<Destination> {
-        var agents: Set<Destination> = [.codex, .local, .heavy, .openrouter]
-        if SecretStore.claudeToken() != nil { agents.insert(.claude) }
+        var agents: Set<Destination> = [.codex, .agy, .local, .heavy, .openrouter]
+        if SecretStore.claudeToken() != nil { agents.formUnion([.claude, .conductor]) }
         return agents
     }
 
@@ -247,14 +249,15 @@ public actor Engine {
             "This job runs in Docker, where Claude needs a login of its own: run `claude setup-token` in Terminal "
                 + "and paste the token in Settings, under Sandbox."
         default:
-            "\(destination.rawValue) cannot run in Docker, where this job runs. Send it to Claude or Codex."
+            "\(destination.rawValue) cannot run in Docker, where this job runs."
         }
     }
 
     static func sandboxInstructions(_ folders: [String]) -> String {
         "You run inside a Linux container (Docker) on the user's Mac, for safety. You see "
             + folders.joined(separator: " and ")
-            + " and nothing else of the Mac: no other folders, apps or Keychain. Work within them."
+            + " and nothing else of the Mac: no other folders, apps or Keychain. Work within them. "
+            + "Terminals (open_terminal) would run on the Mac, so they are not available here: run commands yourself."
     }
 
     /// The container for one run: the job's folders read and write, pasted files read only, and the
@@ -471,8 +474,8 @@ public actor Engine {
         do {
             if route.destination.isCLI { try await prepareWorktree(jobID) }
             // A job the conductor led keeps its conductor when Claude would take the next turn anyway.
-            let orchestrated = !start.isSandboxed && (route.destination == .conductor
-                || (route.destination == .claude && continuing != nil && wasOrchestrated(jobID)))
+            let orchestrated = route.destination == .conductor
+                || (route.destination == .claude && continuing != nil && wasOrchestrated(jobID))
             var spec = RunSpec(destination: orchestrated ? .claude : route.destination, prompt: analysis.text,
                                continuing: !submission.isNew)
             if orchestrated {
@@ -626,9 +629,9 @@ public actor Engine {
                 tools = KatusTools(binary: binary, jobID: jobID, run: spec.id, orchestrator: spec.role == .conductor)
                 system += "\n\n" + Self.memoryInstructions
             } else if agentSettings.bridge, bridge.port > 0 {
-                let token = bridge.register(job: jobID, run: spec.id)
+                let token = bridge.register(job: jobID, run: spec.id, orchestrator: spec.role == .conductor)
                 bridgeToken = token
-                tools = KatusTools(binary: binary, jobID: jobID, run: spec.id,
+                tools = KatusTools(binary: binary, jobID: jobID, run: spec.id, orchestrator: spec.role == .conductor,
                                    bridge: .init(endpoint: "host.docker.internal:\(bridge.port)", token: token))
                 system += "\n\n" + Self.memoryInstructions
             }
@@ -916,9 +919,10 @@ public actor Engine {
 
     /// Routes a subtask the conductor did not assign: same gatekeeper, minus the conductor itself.
     private func pickAgent(for task: String, job: Job) async -> Destination {
+        let pool = job.isSandboxed ? available.intersection(sandboxAgents) : available
         let route = await router.route(Rules.analyze(task), privateJob: job.isPrivate, continuing: nil,
                                        corrections: (try? store.corrections()) ?? [],
-                                       available: available.subtracting([.conductor]),
+                                       available: pool.subtracting([.conductor]),
                                        gatekeeperModel: agentSettings.activeGatekeeper, gemmaAllowed: localModelsOn)
         return route.destination == .conductor ? .claude : route.destination
     }
@@ -1068,8 +1072,12 @@ public actor Engine {
     /// An empty command opens an interactive shell; `size` starts it at its tile's size.
     public func openTerminal(jobID: String, command: String, title: String?, kind: TerminalKind = .shell,
                              destination: Destination? = nil, cwd: URL? = nil,
-                             size: (cols: Int, rows: Int)? = nil) async throws -> TerminalInfo {
+                             size: (cols: Int, rows: Int)? = nil, byAgent: Bool = false) async throws -> TerminalInfo {
         guard let job = try store.job(jobID) else { throw KatusError("job \(jobID) not found") }
+        // A terminal runs on the Mac: an agent in the sandbox would reach out of it.
+        if byAgent, job.isSandboxed {
+            throw KatusError("This job runs in Docker, and terminals run on the Mac, so agents here cannot open them. Run the command yourself.")
+        }
         let folder = try cwd ?? workingDirectory(job)
         let fallbackTitle = command.isEmpty ? "Shell" : command
         let info = TerminalInfo(id: Job.newID(), jobID: jobID, title: title.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackTitle,

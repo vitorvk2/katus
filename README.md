@@ -161,10 +161,17 @@ a port on the Mac's loopback (47821 by default, in Settings), which containers r
 `host.docker.internal`. Each run gets a token that opens it to its own job only, and only while it
 runs; the tools that open terminals or delegate stay outside.
 
-Claude needs a login of its own in the container: run `claude setup-token` in Terminal and paste the
-token in Settings. Codex uses your login, copied once into the sandbox. agy has no Linux build, so a
-sandboxed job goes to Claude or Codex. The containers' homes (sessions, logins) live in
-`~/Library/Application Support/Katus/sandbox`.
+Every agent works on a schedule. Claude, Codex and agy run in the container; the conductor too,
+delegating to agents that also run there (terminals, which open on the Mac, are refused to it). The
+local models, OpenRouter and Apple Intelligence write text only, so they run as usual, and a private
+schedule stays on the Mac with them.
+
+Logins in the container: Claude uses your subscription through a token, set with
+`katus sandbox login` (it runs `claude setup-token` and keeps the token in secrets.json). agy logs in
+once with `katus sandbox login agy`, which opens it in the container. Codex uses your login, copied
+once. The container's home folder (sessions, logins) lives in
+`~/Library/Application Support/Katus/sandbox/home`; `katus sandbox build` rebuilds the image with the
+latest CLIs.
 
 ### Compacting
 

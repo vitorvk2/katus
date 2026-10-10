@@ -137,14 +137,14 @@ struct ScheduleCommand: AsyncParsableCommand {
     }
 
     static func setEnabled(_ id: String, _ enabled: Bool) async throws {
-        let client = try EngineClient()
-        guard var schedule = try await client.call(Request(op: .schedules)).schedules?.first(where: { $0.id == id }) else {
+        // One client per call: each one is a single connection.
+        guard var schedule = try await EngineClient().call(Request(op: .schedules)).schedules?.first(where: { $0.id == id }) else {
             throw ValidationError("no schedule \(id)")
         }
         schedule.enabled = enabled
         var request = Request(op: .saveSchedule)
         request.schedule = schedule
-        let saved = try await client.call(request).schedule
+        let saved = try await EngineClient().call(request).schedule
         print(enabled ? "Resumed; next run \(saved?.nextRunAt?.formatted(date: .abbreviated, time: .shortened) ?? "none")." : "Paused.")
     }
 }

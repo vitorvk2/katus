@@ -46,7 +46,7 @@ import Testing
 
     @Test func theBridgeServesOnlyTheTokensOfItsRuns() async throws {
         // `cat` stands in for `katus mcp`: what goes in comes back.
-        let bridge = SandboxBridge { _, _ in ("/bin/cat", [], [:]) }
+        let bridge = SandboxBridge { _, _, _ in ("/bin/cat", [], [:]) }
         let port = Int.random(in: 49_200...49_900)
         try bridge.start(port: port)
         defer { bridge.stop() }

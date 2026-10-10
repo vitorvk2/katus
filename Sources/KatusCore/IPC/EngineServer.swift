@@ -398,7 +398,7 @@ public final class EngineServer: @unchecked Sendable {
             let size = request.cols.flatMap { cols in request.rows.map { (cols: cols, rows: $0) } }
             var r = Response(kind: .ok)
             r.terminal = try await engine.openTerminal(jobID: try resolve(request.jobID), command: request.text ?? "",
-                                                       title: request.title, size: size)
+                                                       title: request.title, size: size, byAgent: request.runID != nil)
             try await connection.write(r)
 
         case .terminals:

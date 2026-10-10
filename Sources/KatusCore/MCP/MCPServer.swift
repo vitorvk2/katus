@@ -369,6 +369,7 @@ public final class MCPServer: @unchecked Sendable {
             guard let command = arguments["command"]?.string, !command.isEmpty else { throw KatusError("command is required") }
             var request = Request(op: .openTerminal)
             request.jobID = jobID
+            request.runID = runID
             request.text = command
             request.title = arguments["title"]?.string
             guard let terminal = try await engine(request).terminal else { throw KatusError("the terminal did not open") }

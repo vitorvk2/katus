@@ -49,7 +49,7 @@ public struct SandboxRun: Sendable, Equatable {
 
 public enum Sandbox {
     /// Bumped whenever the image below changes, so the next sandboxed run builds the new one.
-    public static let image = "katus-agent:1"
+    public static let image = "katus-agent:2"
     static let label = "dev.katus.sandbox=1"
     /// The user the image runs agents as: Claude Code refuses to skip its permission prompts as root.
     static let home = "/home/katus"
@@ -63,6 +63,7 @@ public enum Sandbox {
      && apt-get install -y --no-install-recommends git ca-certificates curl python3 ripgrep jq procps \\
      && rm -rf /var/lib/apt/lists/*
     RUN npm install -g @anthropic-ai/claude-code @openai/codex && npm cache clean --force
+    RUN curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin
     COPY katus-bridge /usr/local/bin/katus-bridge
     RUN chmod 755 /usr/local/bin/katus-bridge && useradd --create-home --uid 1001 --shell /bin/bash katus
     USER katus
@@ -195,18 +196,24 @@ public enum Sandbox {
         Log.warn("sandbox: removed \(list.count) container(s) a previous engine left running")
     }
 
-    /// The agents' homes in the container, kept between runs so sessions resume and logins stay.
-    /// Codex's login is copied from the user's on first use; Claude's comes from its token.
+    /// The container's home folder, kept between runs: sessions resume and logins stay (agy keeps its
+    /// login in ~/.config there). Codex's login is copied from the user's on first use; Claude's comes
+    /// from its token; agy logs in once with `katus sandbox login agy`.
+    public static var homeFolder: URL { homes.appending(path: "home", directoryHint: .isDirectory) }
+
     static func agentHomes() throws -> [SandboxRun.Mount] {
-        let claude = homes.appending(path: "claude", directoryHint: .isDirectory)
-        let codex = homes.appending(path: "codex", directoryHint: .isDirectory)
-        for folder in [claude, codex] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-        let auth = codex.appending(path: "auth.json")
-        let userAuth = Paths.home.appending(path: ".codex/auth.json")
-        if !FileManager.default.fileExists(atPath: auth.path), FileManager.default.fileExists(atPath: userAuth.path) {
-            try FileManager.default.copyItem(at: userAuth, to: auth)
-            chmod(auth.path, 0o600)
+        try FileManager.default.createDirectory(at: homeFolder.appending(path: ".codex"), withIntermediateDirectories: true)
+        try seed(homeFolder.appending(path: ".codex"), from: Paths.home.appending(path: ".codex"), files: ["auth.json"])
+        return [SandboxRun.Mount(homeFolder.path, target: home)]
+    }
+
+    /// Copies the user's files the sandbox has none of yet, readable only by the user.
+    static func seed(_ folder: URL, from source: URL, files: [String]) throws {
+        for name in files {
+            let copy = folder.appending(path: name), original = source.appending(path: name)
+            guard !FileManager.default.fileExists(atPath: copy.path), FileManager.default.fileExists(atPath: original.path) else { continue }
+            try FileManager.default.copyItem(at: original, to: copy)
+            chmod(copy.path, 0o600)
         }
-        return [SandboxRun.Mount(claude.path, target: home + "/.claude"), SandboxRun.Mount(codex.path, target: home + "/.codex")]
     }
 }

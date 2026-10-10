@@ -20,15 +20,22 @@ public struct AppleAgent: Agent {
                     guard AppleGatekeeper.isAvailable else {
                         throw AgentError(message: "Apple Intelligence is not available on this Mac. Turn on local models (oMLX) in Settings.")
                     }
-                    let session = LanguageModelSession(instructions: request.system ?? "")
                     var reply = ""
-                    for try await snapshot in session.streamResponse(to: Self.prompt(request)) {
-                        let text = snapshot.content
-                        if text.hasPrefix(reply) {
-                            let delta = String(text.dropFirst(reply.count))
-                            if !delta.isEmpty { continuation.yield(.text(delta)) }
+                    func stream(_ model: SystemLanguageModel) async throws {
+                        let session = LanguageModelSession(model: model, instructions: request.system ?? "")
+                        for try await snapshot in session.streamResponse(to: Self.prompt(request)) {
+                            let text = snapshot.content
+                            if text.hasPrefix(reply) {
+                                let delta = String(text.dropFirst(reply.count))
+                                if !delta.isEmpty { continuation.yield(.text(delta)) }
+                            }
+                            reply = text
                         }
-                        reply = text
+                    }
+                    do {
+                        try await stream(.default)
+                    } catch where AppleModel.isRefusal(error) && reply.isEmpty {
+                        try await stream(AppleModel.permissive)
                     }
                     continuation.yield(.done(reply: reply, structured: nil))
                     continuation.finish()

@@ -21,8 +21,28 @@ public struct AgyAgent: Agent {
             prompt = "<context>\n\(system)\n</context>\n\n\(request.prompt)"
         }
         let message: JSONValue = .object(["event": .string("user"), "message": .object(["content": .string(prompt)])])
-        return runCLI(executable: binary, arguments: args, cwd: request.cwd,
-                      stdin: Data((message.compactText + "\n").utf8), lifetime: request.lifetime, parser: AgyParser())
+        let sandbox = request.sandbox
+        let command = sandbox?.wrap("agy", arguments: args) ?? (executable: binary, arguments: args)
+        let stream = runCLI(executable: command.executable, arguments: command.arguments, cwd: request.cwd,
+                            stdin: Data((message.compactText + "\n").utf8), environment: sandbox?.environment ?? [:],
+                            lifetime: request.lifetime, parser: AgyParser())
+        guard let sandbox else { return stream }
+        // A client stopped hard leaves its container running; it goes once the run is over.
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    for try await event in stream { continuation.yield(event) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+                await sandbox.remove()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+                Task { await sandbox.remove() }
+            }
+        }
     }
 }
 
