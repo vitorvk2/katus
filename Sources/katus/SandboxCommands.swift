@@ -31,13 +31,40 @@ struct SandboxCommand: AsyncParsableCommand {
             var status: Int32 = 0
             while waitpid(pid, &status, 0) < 0, errno == EINTR {}
             let printed = (try? String(contentsOf: transcript, encoding: .utf8)) ?? ""
-            guard let token = Sandbox.claudeToken(in: printed) else {
-                throw ValidationError("No token came out of claude setup-token, so nothing was saved.")
+            // Each candidate is tried with a one-word request before it is kept.
+            var token: String?
+            for candidate in Sandbox.claudeTokenCandidates(in: printed) where Self.works(candidate, claude: claude) {
+                token = candidate
+                break
             }
+            if token == nil {
+                print("\nCould not read a working token from that. Paste the token claude printed (it stays hidden):")
+                var buffer = [CChar](repeating: 0, count: 512)
+                if let typed = readpassphrase("Token: ", &buffer, buffer.count, RPP_REQUIRE_TTY).map({ String(cString: $0) }),
+                   Self.works(typed.trimmingCharacters(in: .whitespacesAndNewlines), claude: claude) {
+                    token = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+            guard let token else { throw ValidationError("No working token, so nothing was saved.") }
             var request = Request(op: .setClaudeToken)
             request.secret = token
             let hint = try await EngineClient().call(request).settings?.claudeTokenHint ?? "saved"
             print("\nSaved Claude's token for the sandbox (\(hint)). Scheduled runs can use Claude now.")
+        }
+
+        /// Whether Claude Code answers with this token: a one-word request, with no tools.
+        static func works(_ token: String, claude: String) -> Bool {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: claude)
+            process.arguments = ["-p", "Reply with just: ok", "--tools", "", "--strict-mcp-config"]
+            var environment = SystemEnv.forChildren()
+            environment["CLAUDE_CODE_OAUTH_TOKEN"] = token
+            process.environment = environment
+            process.currentDirectoryURL = FileManager.default.temporaryDirectory
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            return ChildProcess.runToEnd(process, timeout: 90) == 0
         }
     }
 

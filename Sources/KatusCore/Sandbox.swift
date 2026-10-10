@@ -142,25 +142,47 @@ public enum Sandbox {
         try await docker(["build", "--tag", image] + (fresh ? ["--no-cache"] : []) + [context.path], timeout: .seconds(1200))
     }
 
-    /// The long-lived token `claude setup-token` prints, out of what the terminal recorded: terminal
-    /// codes come out, and a token wrapped over lines is put back together, without the words after it.
-    public static func claudeToken(in output: String) -> String? {
-        let plain = output.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
-            .replacingOccurrences(of: "\r", with: "")
-        let lines = plain.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+    /// What may be the long-lived token `claude setup-token` printed, most likely first. The terminal
+    /// recording draws spaces as cursor moves and redraws lines, so the token can come out with letters
+    /// of what followed it: each candidate is also offered cut after its last "AA", where these tokens end.
+    public static func claudeTokenCandidates(in output: String) -> [String] {
+        var text = output
+        // Cursor moves forward stand for spaces; other terminal codes and links come out.
+        while let move = text.range(of: "\u{1B}\\[([0-9]*)C", options: .regularExpression) {
+            let count = Int(text[move].dropFirst(2).dropLast()) ?? 1
+            text.replaceSubrange(move, with: String(repeating: " ", count: max(1, count)))
+        }
+        for pattern in ["\u{1B}\\][^\u{07}\u{1B}]*(\u{07}|\u{1B}\\\\)", "\u{1B}\\[[0-9;?>=]*[A-Za-z]", "\u{1B}."] {
+            text = text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        let lines = text.replacingOccurrences(of: "\r", with: "").components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
         func isTokenCharacter(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c.isNumber || c == "-" || c == "_") }
-        guard let start = lines.firstIndex(where: { $0.contains("sk-ant-oat") }),
-              let begin = lines[start].range(of: "sk-ant-oat")?.lowerBound else { return nil }
-        let rest = lines[start][begin...]
-        var token = String(rest.prefix(while: isTokenCharacter))
-        if token.count == rest.count {
-            var next = start + 1
-            while next < lines.count, !lines[next].isEmpty, lines[next].allSatisfy(isTokenCharacter) {
-                token += lines[next]
-                next += 1
+        var candidates: [String] = []
+        for (index, line) in lines.enumerated() {
+            var rest = line[...]
+            while let begin = rest.range(of: "sk-ant-oat")?.lowerBound {
+                let tail = rest[begin...]
+                var token = String(tail.prefix(while: isTokenCharacter))
+                // A token wrapped at the terminal's width goes on in the lines right under it.
+                if token.count == tail.count {
+                    var next = index + 1
+                    while next < lines.count, !lines[next].isEmpty, lines[next].allSatisfy(isTokenCharacter) {
+                        token += lines[next]
+                        next += 1
+                    }
+                }
+                if token.count >= 40 {
+                    candidates.append(token)
+                    if let end = token.range(of: "AA", options: .backwards), end.upperBound != token.endIndex {
+                        candidates.append(String(token[..<end.upperBound]))
+                    }
+                }
+                rest = tail.dropFirst(10)
             }
         }
-        return token.count >= 40 ? token : nil
+        var seen = Set<String>()
+        return candidates.sorted { $0.count > $1.count }.filter { seen.insert($0).inserted }
     }
 
     /// Containers a previous engine left behind, stopped hard before it could remove them.

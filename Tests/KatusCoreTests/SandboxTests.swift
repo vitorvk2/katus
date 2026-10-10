@@ -20,14 +20,15 @@ import Testing
         #expect(run.clientEnvironment(["PATH": "/bin"])["CLAUDE_CODE_OAUTH_TOKEN"] == "secret")
     }
 
-    @Test func theTokenIsReadFromWhatSetupTokenPrinted() {
-        let token = "sk-ant-oat01-" + String(repeating: "Ab3_x-", count: 15)
-        let plain = "\u{1B}[32m✓ Long-lived authentication token created successfully!\u{1B}[0m\r\nYour OAuth token (valid for 1 year):\r\n\r\n\(token)\r\n\r\nStore this token securely.\r\n"
-        #expect(Sandbox.claudeToken(in: plain) == token)
-        // Wrapped at the terminal's width, with the next words right under it.
-        let wrapped = "Your OAuth token:\n  \(token.prefix(60))\n  \(token.dropFirst(60))\nStore this token securely."
-        #expect(Sandbox.claudeToken(in: wrapped) == token)
-        #expect(Sandbox.claudeToken(in: "Login cancelled.") == nil)
+    @Test func tokenCandidatesComeOutOfWhatSetupTokenPrinted() {
+        let token = "sk-ant-oat01-" + String(repeating: "Ab3_x-", count: 15) + "QAA"
+        // Spaces drawn as cursor moves, a link, and the token wrapped over two lines.
+        let printed = "\u{1B}[32mYour\u{1B}[1COAuth\u{1B}[1Ctoken:\u{1B}[0m\r\n\u{1B}]8;;https://x\u{07}\r\n  \(token.prefix(60))\r\n  \(token.dropFirst(60))\r\n\r\nStore\u{1B}[1Cthis\u{1B}[1Ctoken.\r\n"
+        #expect(Sandbox.claudeTokenCandidates(in: printed).first == token)
+        // Letters drawn after it on the same line: the cut after "AA" is offered too.
+        let glued = "Token: \(token)Store\n"
+        #expect(Sandbox.claudeTokenCandidates(in: glued) == [token + "Store", token])
+        #expect(Sandbox.claudeTokenCandidates(in: "Login cancelled.").isEmpty)
     }
 
     @Test func toolsInTheSandboxGoOverTheBridge() throws {
