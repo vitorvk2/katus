@@ -5,6 +5,7 @@ import SwiftUI
 struct StatusGlyph: View {
     let job: Job
     var waiting = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -14,7 +15,12 @@ struct StatusGlyph: View {
             case .done where waiting:
                 Image(systemName: "questionmark.bubble.fill").foregroundStyle(.orange).font(.caption)
             case .running:
-                ProgressView().controlSize(.mini)
+                // Drawn by SwiftUI: AppKit's mini spinner turns into a smudge inside a selected sidebar row.
+                Image(systemName: "progress.indicator")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.tint)
+                    .symbolEffect(.variableColor.iterative.dimInactiveLayers.nonReversing,
+                                  options: .repeat(.continuous), isActive: !reduceMotion)
             case .done:
                 Circle().fill(job.lastDestination?.tint ?? .secondary).frame(width: 8, height: 8)
             case .failed:
