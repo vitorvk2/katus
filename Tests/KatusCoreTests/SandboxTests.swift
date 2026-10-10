@@ -20,6 +20,16 @@ import Testing
         #expect(run.clientEnvironment(["PATH": "/bin"])["CLAUDE_CODE_OAUTH_TOKEN"] == "secret")
     }
 
+    @Test func theTokenIsReadFromWhatSetupTokenPrinted() {
+        let token = "sk-ant-oat01-" + String(repeating: "Ab3_x-", count: 15)
+        let plain = "\u{1B}[32m✓ Long-lived authentication token created successfully!\u{1B}[0m\r\nYour OAuth token (valid for 1 year):\r\n\r\n\(token)\r\n\r\nStore this token securely.\r\n"
+        #expect(Sandbox.claudeToken(in: plain) == token)
+        // Wrapped at the terminal's width, with the next words right under it.
+        let wrapped = "Your OAuth token:\n  \(token.prefix(60))\n  \(token.dropFirst(60))\nStore this token securely."
+        #expect(Sandbox.claudeToken(in: wrapped) == token)
+        #expect(Sandbox.claudeToken(in: "Login cancelled.") == nil)
+    }
+
     @Test func toolsInTheSandboxGoOverTheBridge() throws {
         let tools = KatusTools(binary: "/usr/local/bin/katus", jobID: "j1", run: "r1",
                                bridge: .init(endpoint: "host.docker.internal:47821", token: "t0k"))

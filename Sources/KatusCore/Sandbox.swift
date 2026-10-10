@@ -132,13 +132,35 @@ public enum Sandbox {
         }
     }
 
-    public static func buildImage() async throws {
+    /// `fresh` builds without the cache, to pick up new releases of the agent CLIs.
+    public static func buildImage(fresh: Bool = false) async throws {
         let context = homes.appending(path: "image", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: context, withIntermediateDirectories: true)
         try Data((dockerfile + "\n").utf8).write(to: context.appending(path: "Dockerfile"), options: .atomic)
         try Data(bridgeScript.utf8).write(to: context.appending(path: "katus-bridge"), options: .atomic)
         Log.info("sandbox: building \(image)")
-        try await docker(["build", "--tag", image, context.path], timeout: .seconds(1200))
+        try await docker(["build", "--tag", image] + (fresh ? ["--no-cache"] : []) + [context.path], timeout: .seconds(1200))
+    }
+
+    /// The long-lived token `claude setup-token` prints, out of what the terminal recorded: terminal
+    /// codes come out, and a token wrapped over lines is put back together, without the words after it.
+    public static func claudeToken(in output: String) -> String? {
+        let plain = output.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\r", with: "")
+        let lines = plain.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        func isTokenCharacter(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c.isNumber || c == "-" || c == "_") }
+        guard let start = lines.firstIndex(where: { $0.contains("sk-ant-oat") }),
+              let begin = lines[start].range(of: "sk-ant-oat")?.lowerBound else { return nil }
+        let rest = lines[start][begin...]
+        var token = String(rest.prefix(while: isTokenCharacter))
+        if token.count == rest.count {
+            var next = start + 1
+            while next < lines.count, !lines[next].isEmpty, lines[next].allSatisfy(isTokenCharacter) {
+                token += lines[next]
+                next += 1
+            }
+        }
+        return token.count >= 40 ? token : nil
     }
 
     /// Containers a previous engine left behind, stopped hard before it could remove them.
