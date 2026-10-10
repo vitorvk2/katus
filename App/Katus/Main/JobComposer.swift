@@ -54,6 +54,7 @@ struct JobComposer: View {
                     .textFieldStyle(.plain)
                     .lineLimit(1...8)
                     .onSubmit(send)
+                    .newLineOnShiftReturn()
                     .frame(minHeight: Self.rowHeight)
                 // The agent is chosen when a turn starts; mid-turn the message goes to the one at work.
                 if !isRunning {
@@ -66,7 +67,7 @@ struct JobComposer: View {
                     .buttonStyle(.borderless)
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending)
                     .keyboardShortcut(.return, modifiers: .command)
-                    .help(isRunning ? "Send to the agent at work (⌘↩)" : "Send (⌘↩)")
+                    .help(isRunning ? "Send to the agent at work (↩; ⇧↩ for a new line)" : "Send (↩; ⇧↩ for a new line)")
                     .frame(height: Self.rowHeight)
             }
             .padding(12)

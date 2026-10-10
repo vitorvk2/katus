@@ -19,6 +19,7 @@ struct PanelInputRow: View {
                 .lineLimit(1...6)
                 .focused(inputFocused)
                 .onSubmit(controller.send)
+                .newLineOnShiftReturn()
                 .disabled(session.phase != .composing)
 
             if session.isSending {

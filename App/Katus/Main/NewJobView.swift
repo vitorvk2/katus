@@ -22,6 +22,8 @@ struct NewJobView: View {
                 .font(.title3)
                 .lineLimit(4...14)
                 .focused($focused)
+                .onSubmit(send)
+                .newLineOnShiftReturn()
                 .padding(16)
                 .glassEffect(.regular, in: .rect(cornerRadius: Metrics.composerCorner))
 
