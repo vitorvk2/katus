@@ -1,8 +1,8 @@
 import KatusCore
 import SwiftUI
 
-/// Continues the job shown above it. The same agent resumes its session;
-/// another agent receives the job capsule.
+/// Continues the job shown above it. The same agent resumes its session; another agent receives the
+/// job capsule. While the job runs, what is sent goes to the agent at work, which takes it in mid-turn.
 struct JobComposer: View {
     let jobID: String
     let isRunning: Bool
@@ -26,23 +26,24 @@ struct JobComposer: View {
                           isTranscribing: voice.phase == .transcribing,
                           level: voice.level,
                           action: toggleVoice)
-                    .disabled(isRunning)
                     .frame(height: Self.rowHeight)
-                TextField(isRunning ? "Wait for this turn to finish" : "Continue this job", text: $text, axis: .vertical)
+                TextField(placeholder, text: $text, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...8)
                     .onSubmit(send)
-                    .disabled(isRunning)
                     .frame(minHeight: Self.rowHeight)
-                DestinationPicker(selection: $destination)
-                    .frame(height: Self.rowHeight)
+                // The agent is chosen when a turn starts; mid-turn the message goes to the one at work.
+                if !isRunning {
+                    DestinationPicker(selection: $destination)
+                        .frame(height: Self.rowHeight)
+                }
                 Button("Send", systemImage: "arrow.up.circle.fill", action: send)
                     .labelStyle(.iconOnly)
                     .font(.title2)
                     .buttonStyle(.borderless)
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isRunning || sending)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending)
                     .keyboardShortcut(.return, modifiers: .command)
-                    .help("Send (⌘↩)")
+                    .help(isRunning ? "Send to the agent at work (⌘↩)" : "Send (⌘↩)")
                     .frame(height: Self.rowHeight)
             }
             .padding(12)
@@ -51,6 +52,11 @@ struct JobComposer: View {
         .padding(.horizontal, 22)
         .padding(.bottom, 16)
         .padding(.top, 8)
+    }
+
+    private var placeholder: String {
+        guard isRunning else { return "Continue this job" }
+        return "Message \(model.workingAgent(of: jobID)?.displayName ?? "the agent") while it works"
     }
 
     private func toggleVoice() {
@@ -62,17 +68,23 @@ struct JobComposer: View {
 
     private func send() {
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !typed.isEmpty, !isRunning, !sending else { return }
+        guard !typed.isEmpty, !sending else { return }
         sending = true
         error = nil
+        let steering = isRunning
         Task {
             defer { sending = false }
             do {
-                try await model.submit(typed, continuing: jobID, destination: destination)
+                if steering {
+                    try await model.message(typed, jobID: jobID, run: nil, delegated: false)
+                } else {
+                    try await model.submit(typed, continuing: jobID, destination: destination)
+                    destination = nil
+                }
                 text = ""
-                destination = nil
             } catch {
-                self.error = error.localizedDescription
+                // Between two steps (a retry starting, a slot freeing up) no agent is there to take it.
+                self.error = steering ? "The agent can't take messages right now. Try again in a moment." : error.localizedDescription
             }
         }
     }

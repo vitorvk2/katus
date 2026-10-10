@@ -5,10 +5,35 @@ struct Sidebar: View {
     @Binding var selection: SidebarItem?
     @Environment(AppModel.self) private var model
     @State private var query = ""
+    @State private var naming: ProjectNaming?
+    @State private var name = ""
+    @State private var deleting: Project?
+    /// Projects the user closed; new ones start open.
+    @AppStorage("collapsedProjects") private var collapsed = ""
+
+    /// What the name field is for.
+    enum ProjectNaming {
+        /// A new project, with the job to move into it when it came from a job's menu.
+        case create(moving: String?)
+        case rename(Project)
+
+        var title: String {
+            if case .rename = self { return "Rename Project" }
+            return "New Project"
+        }
+
+        var action: String {
+            if case .rename = self { return "Rename" }
+            return "Create"
+        }
+    }
 
     var body: some View {
         let waiting = model.waitingJobIDs
-        let groups = JobGroup.make(from: model.jobs, matching: query, waiting: waiting)
+        let projectIDs = Set(model.projects.map(\.id))
+        // Jobs in a project live in its folder; a search looks everywhere.
+        let loose = query.isEmpty ? model.jobs.filter { $0.projectID.map { !projectIDs.contains($0) } ?? true } : model.jobs
+        let groups = JobGroup.make(from: loose, matching: query, waiting: waiting)
         List(selection: $selection) {
             Section {
                 Label("New job", systemImage: "square.and.pencil")
@@ -19,10 +44,38 @@ struct Sidebar: View {
                 Label("Routing log", systemImage: "arrow.triangle.branch")
                     .tag(SidebarItem.routing)
             }
+            if query.isEmpty {
+                Section {
+                    ForEach(model.projects) { project in
+                        ProjectFolder(project: project, jobs: model.jobs(in: project), waiting: waiting,
+                                      isExpanded: expansion(of: project), jobMenu: jobMenu) { ids in
+                            for id in ids { model.moveLater(job: id, to: project.id) }
+                        }
+                        .contextMenu { projectMenu(project) }
+                    }
+                    if model.projects.isEmpty {
+                        Button("New Project…", systemImage: "folder.badge.plus", action: newProject)
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    HStack {
+                        Text("Projects")
+                        Spacer()
+                        Button("New Project", systemImage: "plus", action: newProject)
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .help("New project")
+                    }
+                }
+            }
             ForEach(groups) { group in
                 Section(group.title) {
                     ForEach(group.jobs) { job in
-                        JobRow(job: job, waiting: waiting.contains(job.id)).tag(SidebarItem.job(job.id))
+                        JobRow(job: job, waiting: waiting.contains(job.id))
+                            .tag(SidebarItem.job(job.id))
+                            .draggable(job.id)
+                            .contextMenu { jobMenu(job) }
                     }
                 }
             }
@@ -31,7 +84,7 @@ struct Sidebar: View {
         .overlay {
             if !query.isEmpty && groups.isEmpty {
                 ContentUnavailableView.search
-            } else if model.jobs.isEmpty && model.connection == .online {
+            } else if model.jobs.isEmpty && model.projects.isEmpty && model.connection == .online {
                 ContentUnavailableView("No jobs yet", systemImage: "tray",
                                        description: Text("Your requests show up here."))
             }
@@ -40,9 +93,99 @@ struct Sidebar: View {
             Button("New job", systemImage: "square.and.pencil", action: newJob)
                 .help("Start a new job (⌘N)")
         }
+        .alert(naming?.title ?? "", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+            TextField("Name", text: $name)
+            Button(naming?.action ?? "Save", action: saveName)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Delete “\(deleting?.name ?? "")”?",
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            presenting: deleting) { project in
+            Button("Delete Project", role: .destructive) { delete(project) }
+        } message: { project in
+            Text("Its \(model.jobs(in: project).count) jobs stay, outside any project.")
+        }
+    }
+
+    @ViewBuilder
+    private func jobMenu(_ job: Job) -> some View {
+        Menu("Move to Project") {
+            ForEach(model.projects) { project in
+                Button(project.name) { model.moveLater(job: job.id, to: project.id) }
+                    .disabled(job.projectID == project.id)
+            }
+            if !model.projects.isEmpty { Divider() }
+            Button("New Project…") { startNaming(.create(moving: job.id), name: "") }
+        }
+        if job.projectID != nil {
+            Button("Remove from Project") { model.moveLater(job: job.id, to: nil) }
+        }
+    }
+
+    @ViewBuilder
+    private func projectMenu(_ project: Project) -> some View {
+        Button("New Job in Project", systemImage: "square.and.pencil") {
+            model.newJobProject = project.id
+            selection = .newJob
+        }
+        Button("Rename…", systemImage: "pencil") { startNaming(.rename(project), name: project.name) }
+        Divider()
+        Button("Delete Project…", systemImage: "trash", role: .destructive) { deleting = project }
+    }
+
+    private func expansion(of project: Project) -> Binding<Bool> {
+        Binding {
+            !collapsedIDs.contains(project.id)
+        } set: { expanded in
+            var ids = collapsedIDs
+            if expanded { ids.remove(project.id) } else { ids.insert(project.id) }
+            collapsed = ids.sorted().joined(separator: ",")
+        }
+    }
+
+    private var collapsedIDs: Set<String> {
+        Set(collapsed.split(separator: ",").map(String.init))
     }
 
     private func newJob() {
         selection = .newJob
+    }
+
+    private func newProject() {
+        startNaming(.create(moving: nil), name: "")
+    }
+
+    private func startNaming(_ purpose: ProjectNaming, name: String) {
+        self.name = name
+        naming = purpose
+    }
+
+    private func saveName() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let purpose = naming else { return }
+        Task {
+            do {
+                switch purpose {
+                case .create(let moving):
+                    let project = try await model.createProject(named: trimmed)
+                    if let moving { try await model.move(job: moving, to: project.id) }
+                case .rename(let project):
+                    try await model.rename(project, to: trimmed)
+                }
+            } catch {
+                model.actionError = "Could not save the project: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func delete(_ project: Project) {
+        Task {
+            do {
+                try await model.delete(project)
+            } catch {
+                model.actionError = "Could not delete the project: \(error.localizedDescription)"
+            }
+        }
     }
 }

@@ -15,6 +15,10 @@ extension Job: FetchableRecord, PersistableRecord {
     public static let databaseTableName = "job"
 }
 
+extension Project: FetchableRecord, PersistableRecord {
+    public static let databaseTableName = "project"
+}
+
 extension Event: FetchableRecord, MutablePersistableRecord {
     public static let databaseTableName = "event"
     public mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
@@ -143,6 +147,18 @@ public final class Store: Sendable {
         migrator.registerMigration("v5-event-kind") { db in
             // The engine looks up a job's last input, changes or runs on every guarded tool call.
             try db.create(index: "event_on_jobID_kind", on: "event", columns: ["jobID", "kind"])
+        }
+        migrator.registerMigration("v6-projects") { db in
+            try db.create(table: "project") { t in
+                t.primaryKey("id", .text)
+                t.column("name", .text).notNull()
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.alter(table: "job") { t in
+                t.add(column: "projectID", .text)
+            }
+            try db.create(index: "job_on_projectID", on: "job", columns: ["projectID"])
         }
         try migrator.migrate(db)
     }
@@ -309,6 +325,28 @@ public final class Store: Sendable {
     /// Non-private jobs that have a capsule, for the memory index.
     public func jobsWithCapsule() throws -> [Job] {
         try db.read { try Job.filter(Column("capsule") != nil && Column("isPrivate") == false).fetchAll($0) }
+    }
+
+    // MARK: Projects
+
+    public func projects() throws -> [Project] {
+        try db.read { try Project.order(Column("name").collating(.localizedCaseInsensitiveCompare)).fetchAll($0) }
+    }
+
+    public func project(_ id: String) throws -> Project? {
+        try db.read { try Project.fetchOne($0, key: id) }
+    }
+
+    public func save(_ project: Project) throws {
+        try db.write { try project.save($0) }
+    }
+
+    /// Deletes the project; its jobs stay, outside any project.
+    public func deleteProject(_ id: String) throws {
+        try db.write { db in
+            try db.execute(sql: "UPDATE job SET projectID = NULL WHERE projectID = ?", arguments: [id])
+            _ = try Project.deleteOne(db, key: id)
+        }
     }
 
     // MARK: Folder rules

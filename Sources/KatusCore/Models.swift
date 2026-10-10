@@ -40,6 +40,21 @@ public enum JobStatus: String, Codable, Sendable {
     public var isFinal: Bool { self != .running }
 }
 
+/// A folder of jobs the user keeps together, like the conversations of one piece of work.
+public struct Project: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(id: String = Job.newID(), name: String) {
+        self.id = id
+        self.name = name
+        self.createdAt = .now
+        self.updatedAt = .now
+    }
+}
+
 /// One unit of work. A new invocation always starts a new job with empty context.
 public struct Job: Codable, Sendable, Identifiable, Equatable {
     public var id: String
@@ -51,15 +66,18 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
     public var capsule: String?
     /// Set while a code job runs in its own git worktree.
     public var worktree: Worktree?
+    /// The project the job belongs to, if the user put it in one.
+    public var projectID: String?
     public var createdAt: Date
     public var updatedAt: Date
 
-    public init(id: String, title: String, isPrivate: Bool, cwd: String?) {
+    public init(id: String, title: String, isPrivate: Bool, cwd: String?, projectID: String? = nil) {
         self.id = id
         self.title = title
         self.status = .running
         self.isPrivate = isPrivate
         self.cwd = cwd
+        self.projectID = projectID
         self.createdAt = .now
         self.updatedAt = .now
     }
@@ -84,6 +102,8 @@ public enum EventKind: String, Codable, Sendable {
     case usage
     case reply
     case warning
+    /// Live only, never stored: an agent's tool finished.
+    case progress
     case error
     case status
     case capsule

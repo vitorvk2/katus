@@ -132,7 +132,7 @@ struct LiveRenderer {
             guard let state = event.data?["state"]?.string else { return }
             breakLine()
             Terminal.err(Terminal.dim("  · terminal \(state): \(event.text ?? "")") + "\n")
-        case .input, .session, .usage, .status, .capsule, .run:
+        case .input, .session, .usage, .status, .capsule, .run, .progress:
             break
         }
     }

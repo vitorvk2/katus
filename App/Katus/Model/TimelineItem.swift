@@ -49,7 +49,7 @@ struct TimelineItem: Identifiable {
             case .terminal:
                 guard event.data?["state"]?.string == "opened" else { continue }
                 items.append(TimelineItem(event: event, rail: rail, index: index))
-            case .session, .usage, .text, .capsule, .proposal, .run:
+            case .session, .usage, .text, .capsule, .proposal, .run, .progress:
                 continue
             }
         }

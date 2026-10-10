@@ -95,3 +95,40 @@ import Testing
         #expect(tree.allSatisfy { kill($0, 0) != 0 })
     }
 }
+
+@Suite struct ClaudeChannelTests {
+    private func channel() throws -> (ClaudeChannel, DuplexProcess) {
+        let process = try DuplexProcess(executable: "/bin/cat", arguments: [], cwd: FileManager.default.temporaryDirectory,
+                                        environment: ProcessInfo.processInfo.environment)
+        let channel = ClaudeChannel(process)
+        try channel.start(guarded: false, prompt: "first")
+        return (channel, process)
+    }
+
+    @Test func aMessageTakenInMidTurnIsAnsweredByThatTurn() async throws {
+        let (channel, process) = try channel()
+        channel.noteEcho()
+        #expect(channel.post("also this"))
+        channel.noteEcho()
+        // One result for both messages, as Claude does when a message joins the running turn.
+        channel.turnEnded()
+        #expect(!channel.post("too late"))
+        try await withDeadline(.seconds(10)) { await process.exited() }
+    }
+
+    @Test func aMessageNotTakenInYetKeepsTheRunOpen() throws {
+        let (channel, process) = try channel()
+        channel.noteEcho()
+        #expect(channel.post("next turn"))
+        channel.turnEnded()
+        #expect(channel.post("still open"))
+        process.shutdown(grace: 0)
+    }
+
+    @Test func echoesAreToldApartFromToolResults() throws {
+        let echo = try #require(JSONValue.parse(#"{"type":"user","message":{"role":"user","content":"oi"}}"#))
+        let result = try #require(JSONValue.parse(#"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}"#))
+        #expect(ClaudeChannel.isEcho(echo))
+        #expect(!ClaudeChannel.isEcho(result))
+    }
+}

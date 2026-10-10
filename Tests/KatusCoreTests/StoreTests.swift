@@ -18,6 +18,19 @@ import Testing
         #expect(read?.data?["latencyMs"]?.int == 12)
     }
 
+    @Test func projectsHoldJobsAndLetThemGoWhenDeleted() throws {
+        let store = try makeStore()
+        let work = Project(name: "Trabalho")
+        try store.save(work)
+        try store.save(Project(name: "aprendizado"))
+        try store.save(Job(id: "j9", title: "t", isPrivate: false, cwd: nil, projectID: work.id))
+        #expect(try store.projects().map(\.name) == ["aprendizado", "Trabalho"])
+        #expect(try store.job("j9")?.projectID == work.id)
+        try store.deleteProject(work.id)
+        #expect(try store.job("j9")?.projectID == nil)
+        #expect(try store.projects().map(\.name) == ["aprendizado"])
+    }
+
     @Test func turnsPairInputsWithReplies() throws {
         let store = try makeStore()
         try store.save(Job(id: "j2", title: "t", isPrivate: false, cwd: nil))

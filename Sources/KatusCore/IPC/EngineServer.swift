@@ -248,6 +248,30 @@ public final class EngineServer: @unchecked Sendable {
             r.rules = try await engine.folderRules()
             try await connection.write(r)
 
+        case .projects:
+            var r = Response(kind: .ok)
+            r.projects = try store.projects()
+            try await connection.write(r)
+
+        case .saveProject:
+            guard let name = request.title?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+                throw KatusError("saveProject needs a name (title)")
+            }
+            var r = Response(kind: .ok)
+            r.project = try await engine.saveProject(id: request.projectID, name: name)
+            try await connection.write(r)
+
+        case .deleteProject:
+            guard let id = request.projectID else { throw KatusError("deleteProject needs projectID") }
+            try await engine.deleteProject(id)
+            try await connection.write(Response(kind: .ok))
+
+        case .moveJob:
+            let id = try resolve(request.jobID)
+            var r = Response(kind: .ok)
+            r.job = try await engine.move(job: id, to: request.projectID)
+            try await connection.write(r)
+
         case .saveFolderRule:
             guard let rule = request.rule else { throw KatusError("saveFolderRule needs rule") }
             try await engine.save(rule)
@@ -393,7 +417,8 @@ public final class EngineServer: @unchecked Sendable {
         let job: Job
         do {
             job = try await engine.submit(Submission(text: text, jobID: jobID, isNew: isNew, destination: request.destination,
-                                                     isPrivate: request.isPrivate ?? false, cwd: request.cwd))
+                                                     isPrivate: request.isPrivate ?? false, cwd: request.cwd,
+                                                     projectID: request.projectID))
         } catch {
             if let (token, _) = subscription { await engine.hub.unsubscribe(token) }
             throw KatusError(error.localizedDescription)

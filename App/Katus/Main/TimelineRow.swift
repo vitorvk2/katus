@@ -41,14 +41,12 @@ struct TimelineRow: View {
             case .guarded:
                 RailRow(rail: item.rail) { GuardLine(event: event) }
             case .steer:
-                RailRow(rail: item.rail) {
-                    Label(event.text ?? "", systemImage: "text.bubble").font(.callout).foregroundStyle(.secondary)
-                }
+                RailRow(rail: item.rail) { SteerRow(event: event) }
             case .terminal:
                 RailRow(rail: item.rail) {
                     Label("Opened a terminal: \(event.text ?? "")", systemImage: "terminal").font(.callout).foregroundStyle(.secondary)
                 }
-            case .session, .usage, .text, .capsule, .proposal, .run:
+            case .session, .usage, .text, .capsule, .proposal, .run, .progress:
                 EmptyView()
             }
         }

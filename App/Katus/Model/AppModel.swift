@@ -13,6 +13,10 @@ final class AppModel {
     private(set) var connection: Connection = .connecting
     private(set) var status: EngineStatus?
     private(set) var jobs: [Job] = []
+    /// Folders of jobs the user keeps together, by name.
+    private(set) var projects: [Project] = []
+    /// The project the next job started from the main window goes in ("New Job in Project").
+    var newJobProject: String?
     private(set) var decisions: [Decision] = []
     /// Memories the local model proposed, waiting for a decision.
     private(set) var proposals: [Proposal] = []
@@ -85,6 +89,10 @@ final class AppModel {
     static let keptTimelines = 20
     /// Jobs a conductor led, which open as a Desk.
     @ObservationIgnored private var conductedJobs: Set<String> = []
+    /// When each run's last tool finished and when it last wrote, for the line saying what it does now.
+    /// Read by a view that redraws every second, so they need no observation.
+    @ObservationIgnored private var toolFinishedAt: [String: Date] = [:]
+    @ObservationIgnored private var wroteAt: [String: Date] = [:]
 
     /// What a refresh fetches.
     nonisolated struct Refresh: OptionSet, Sendable {
@@ -95,7 +103,8 @@ final class AppModel {
         static let memory = Refresh(rawValue: 1 << 3)
         static let settings = Refresh(rawValue: 1 << 4)
         static let requests = Refresh(rawValue: 1 << 5)
-        static let all: Refresh = [.jobs, .decisions, .status, .memory, .settings, .requests]
+        static let projects = Refresh(rawValue: 1 << 6)
+        static let all: Refresh = [.jobs, .decisions, .status, .memory, .settings, .requests, .projects]
     }
 
     func start() {
@@ -126,6 +135,9 @@ final class AppModel {
         switch event.kind {
         case .text:
             stream(event.text ?? "", jobID: event.jobID, run: run)
+            return
+        case .progress:
+            if let run { toolFinishedAt[run] = .now }
             return
         case .terminal where event.data?["output"] != nil:
             applyTerminal(event)
@@ -204,6 +216,7 @@ final class AppModel {
     }
 
     private func stream(_ text: String, jobID: String, run: String?) {
+        wroteAt[run ?? jobID] = .now
         if let run {
             runJobs[run] = jobID
             pendingTranscripts[run, default: ""] += RunTranscript.terminalText(text)
@@ -341,8 +354,10 @@ final class AppModel {
             async let settings = parts.contains(.settings) ? link.call(Request(op: .settings)).settings : nil
             async let approvals = parts.contains(.requests) ? link.call(Request(op: .approvals)).approvals : nil
             async let questions = parts.contains(.requests) ? link.call(Request(op: .questions)).questions : nil
+            async let projects = parts.contains(.projects) ? link.call(Request(op: .projects)).projects : nil
             let fetched = try await (jobs: jobs, decisions: decisions, status: status, proposals: proposals,
-                                     knowledge: knowledge, settings: settings, approvals: approvals, questions: questions)
+                                     knowledge: knowledge, settings: settings, approvals: approvals, questions: questions,
+                                     projects: projects)
             // A newer refresh is out and writes what it fetched; what only this one fetched comes again.
             guard generation == refreshGeneration else {
                 scheduleRefresh(parts)
@@ -356,6 +371,7 @@ final class AppModel {
                 self.knowledge = fetched.knowledge ?? []
             }
             if parts.contains(.settings) { self.settings = fetched.settings }
+            if parts.contains(.projects) { self.projects = fetched.projects ?? [] }
             if parts.contains(.requests) {
                 // A request that opened or closed while the lists were out is newer than they are.
                 if epoch == requestEpoch {
@@ -403,6 +419,21 @@ final class AppModel {
 
     func questions(of jobID: String) -> [UserQuestion] { questions.filter { $0.jobID == jobID } }
 
+    /// The agent answering the user in a running job, which messages from the composer go to.
+    func workingAgent(of jobID: String) -> Destination? {
+        guard job(jobID)?.status == .running else { return nil }
+        return AgentRun.latestTurn(timeline(jobID)).last { !$0.isDelegated && $0.state == .running }?.destination
+    }
+
+    /// What a running job's agent (or one given run of it) is doing right now.
+    func activity(of jobID: String, run: String? = nil) -> TurnActivity? {
+        guard job(jobID)?.status == .running else { return nil }
+        let waiting = approvals.contains { $0.jobID == jobID && (run == nil || $0.run == run) }
+            || questions.contains { $0.jobID == jobID && (run == nil || $0.run == run) }
+        return TurnActivity.current(events: timeline(jobID), run: run, waitingOnUser: waiting,
+                                    toolFinished: { self.toolFinishedAt[$0] }, wrote: { self.wroteAt[$0] })
+    }
+
     /// Whether the job opens as a Desk: the user's choice, or when agents worked on it in parallel.
     func showsDesk(_ jobID: String) -> Bool {
         if let choice = deskJobs[jobID] { return choice }
@@ -437,8 +468,9 @@ final class AppModel {
 
     @discardableResult
     func submit(_ text: String, continuing jobID: String? = nil, destination: Destination? = nil,
-                isPrivate: Bool = false, cwd: String? = nil) async throws -> Job {
+                isPrivate: Bool = false, cwd: String? = nil, projectID: String? = nil) async throws -> Job {
         var request = Request(op: .submit)
+        request.projectID = projectID
         request.text = text
         request.jobID = jobID
         request.destination = destination
@@ -614,7 +646,7 @@ final class AppModel {
         changes[jobID] = value
     }
 
-    private func upsert(_ job: Job) {
+    func upsert(_ job: Job) {
         if let index = jobs.firstIndex(where: { $0.id == job.id }) {
             jobs[index] = job
         } else {

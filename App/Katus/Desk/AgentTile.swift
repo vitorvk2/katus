@@ -44,6 +44,12 @@ struct AgentTile: View {
                 .frame(maxHeight: 260)
                 .fixedSize(horizontal: false, vertical: true)
             }
+            if run.state == .running {
+                TurnActivityLine(jobID: job.id, run: run.id)
+                    .font(.caption)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+            }
             if job.status == .running && (run.state == .running || run.isDelegated) {
                 Divider()
                 TileMessageField(prompt: run.state == .running ? "Message \(run.destination.displayName)…" : "Follow up…") { text in

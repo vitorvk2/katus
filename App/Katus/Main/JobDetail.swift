@@ -23,7 +23,11 @@ struct JobDetail: View {
                         ForEach(items) { item in
                             TimelineRow(item: item)
                         }
-                        LiveReplyRow(live: model.liveReply(jobID), rail: items.last { $0.event.kind == .decision }?.rail)
+                        let rail = items.last { $0.event.kind == .decision }?.rail
+                        LiveReplyRow(live: model.liveReply(jobID), rail: rail)
+                        if job?.status == .running {
+                            RailRow(rail: rail) { TurnActivityLine(jobID: jobID) }
+                        }
                     }
                     .padding(.horizontal, Metrics.timelineInset)
                     .padding(.vertical, 22)
@@ -37,7 +41,7 @@ struct JobDetail: View {
             JobComposer(jobID: jobID, isRunning: job?.status == .running)
         }
         .navigationTitle(job?.title ?? "Job")
-        .navigationSubtitle(job.map(Self.subtitle) ?? "")
+        .navigationSubtitle(job.map(subtitle) ?? "")
         .toolbar {
             // The view switch sits in the middle, like other macOS view modes; actions stay on the job's
             // side, and the inspector's toggle moves into the inspector while it is open.
@@ -75,10 +79,11 @@ struct JobDetail: View {
         .task(id: jobID) { await model.loadTimeline(jobID) }
     }
 
-    private static func subtitle(_ job: Job) -> String {
+    private func subtitle(_ job: Job) -> String {
         var text = job.status.label
         if let destination = job.lastDestination { text += " with \(destination.displayName)" }
         if job.isPrivate { text += ", private" }
+        if let project = model.projects.first(where: { $0.id == job.projectID }) { text += ", in \(project.name)" }
         return text
     }
 

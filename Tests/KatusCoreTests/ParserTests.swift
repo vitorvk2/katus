@@ -35,6 +35,15 @@ import Testing
         }
     }
 
+    @Test func finishedToolsAreReported() throws {
+        var claude = ClaudeParser()
+        let result = #"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"t1","type":"tool_result","content":"ok"}]}}"#
+        #expect(try claude.parse(result) == [.toolDone])
+        var codex = CodexTranslator(turnID: "t1", cwd: "/repo")
+        let done = #"{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"exec-1","command":"go test","status":"completed"}}}"#
+        #expect(try codex.translate(try #require(JSONValue.parse(done))) == [.toolDone])
+    }
+
     @Test func claudeWithoutResultFails() {
         var p = ClaudeParser()
         #expect(throws: AgentError.self) { _ = try p.finish() }
@@ -58,7 +67,7 @@ import Testing
         var events: [AgentEvent] = []
         for line in lines { events += try t.translate(try #require(JSONValue.parse(line))) }
         #expect(events == [
-            .tool(name: "shell", detail: "go test ./..."), .tool(name: "edit", detail: "api/list.go"),
+            .tool(name: "shell", detail: "go test ./..."), .tool(name: "edit", detail: "api/list.go"), .toolDone,
             .text("Vou rodar os testes."), .text("\n\nPronto"),
             .usage(input: 500, output: 30, costUSD: nil), .done(reply: "Pronto", structured: nil),
         ])

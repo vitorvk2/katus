@@ -34,6 +34,12 @@ public enum Operation: String, Codable, Sendable {
     case steer
     case folderRules
     case saveFolderRule
+    case projects
+    /// Creates a project named `title`, or renames the one in `projectID`.
+    case saveProject
+    case deleteProject
+    /// Puts the job in `projectID`, or takes it out of its project when there is none.
+    case moveJob
     /// The rules in force for `path`, as the guard sees them.
     case folderPolicy
     /// What the guard would do with a command (`text`) run in `path`, without running it.
@@ -90,6 +96,7 @@ public struct Request: Codable, Sendable {
     /// Answers by question text; nil leaves the question unanswered.
     public var answers: QuestionAnswers?
     public var rule: FolderRule?
+    public var projectID: String?
     /// A run: the conductor's (`delegate`), a delegation's, or one to take over.
     public var runID: String?
     public var runIDs: [String]?
@@ -136,6 +143,8 @@ public struct Response: Codable, Sendable {
     public var changes: Changes?
     public var questions: [UserQuestion]?
     public var rules: [FolderRule]?
+    public var projects: [Project]?
+    public var project: Project?
     public var policy: FolderPolicyInfo?
     public var verdict: GuardCheck?
     public var delegation: Delegation?

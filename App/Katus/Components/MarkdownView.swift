@@ -6,13 +6,23 @@ struct MarkdownView: View {
     var font: Font = Typeface.prose
 
     var body: some View {
+        MarkdownBlocks(blocks: MarkdownBlock.blocks(of: text), font: font)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Blocks one under another, as a reply or the inside of a quote.
+struct MarkdownBlocks: View {
+    let blocks: [MarkdownBlock]
+    let font: Font
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             // Blocks are rebuilt from the text on every change, so their position is their identity.
-            ForEach(MarkdownBlock.blocks(of: text).enumerated(), id: \.offset) { _, block in
+            ForEach(blocks.enumerated(), id: \.offset) { _, block in
                 MarkdownBlockView(block: block, font: font)
             }
         }
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

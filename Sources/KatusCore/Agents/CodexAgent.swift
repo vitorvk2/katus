@@ -343,7 +343,9 @@ struct CodexTranslator {
                 if let id = item?["id"]?.string, !streamed.contains(id), !text.isEmpty { return [.text(take(text))] }
             case "fileChange":
                 guard item?["status"]?.string == "completed" else { return [] }
-                return [.tool(name: "edit", detail: paths(item).joined(separator: ", "))]
+                return [.tool(name: "edit", detail: paths(item).joined(separator: ", ")), .toolDone]
+            case "commandExecution", "mcpToolCall", "webSearch":
+                return [.toolDone]
             default: break
             }
 

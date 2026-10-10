@@ -54,6 +54,18 @@ struct Inspector: View {
                 }
             }
 
+            if let job, !model.projects.isEmpty {
+                Section("Project") {
+                    Picker("Project", selection: Binding(get: { job.projectID }, set: { move(job, to: $0) })) {
+                        Text("None").tag(String?.none)
+                        ForEach(model.projects) { project in
+                            Text(project.name).tag(Optional(project.id))
+                        }
+                    }
+                    .labelsHidden()
+                }
+            }
+
             if let folder = job?.cwd {
                 FolderRulesSection(folder: folder)
             }
@@ -97,6 +109,10 @@ struct Inspector: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func move(_ job: Job, to project: String?) {
+        model.moveLater(job: job.id, to: project)
     }
 
     private func review() {

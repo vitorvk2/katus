@@ -172,6 +172,8 @@ public enum AgentEvent: Sendable, Equatable {
     case session(String)
     case text(String)
     case tool(name: String, detail: String)
+    /// The tool called last finished; the agent is thinking again.
+    case toolDone
     case usage(input: Int, output: Int, costUSD: Double?)
     case warning(String)
     case done(reply: String, structured: JSONValue?)

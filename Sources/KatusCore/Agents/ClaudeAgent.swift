@@ -39,7 +39,7 @@ public struct ClaudeAgent: Agent {
 
     func arguments(for request: AgentRequest) -> [String] {
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                    "--include-partial-messages", "--permission-prompt-tool", "stdio"]
+                    "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"]
         if let model = request.model { args += ["--model", model] }
         if let session = request.session { args += ["--resume", session] }
         if let system = request.system, !system.isEmpty { args += ["--append-system-prompt", system] }
@@ -81,6 +81,7 @@ public struct ClaudeAgent: Agent {
                         case "control_response", "control_cancel_request":
                             continue
                         default:
+                            if ClaudeChannel.isEcho(json) { channel.noteEcho() }
                             for event in try parser.parse(line) { continuation.yield(event) }
                             if json["type"]?.string == "result" { channel.turnEnded() }
                         }
@@ -143,14 +144,28 @@ public struct ClaudeAgent: Agent {
     }
 }
 
-/// The host side of Claude Code's stdio control protocol. Turns are counted so the input is
-/// closed (and the process ends) only after the last message posted has been answered.
+/// The host side of Claude Code's stdio control protocol. Claude echoes each message it takes in
+/// (`--replay-user-messages`), and one sent while a turn runs joins that turn, so a single result
+/// answers both. The input is closed (and the process ends) at a result once every message sent has
+/// been taken in; counting results instead would wait forever for one that never comes.
 final class ClaudeChannel: @unchecked Sendable {
     private let process: DuplexProcess
     private let lock = NSLock()
     private var sent = 0
+    private var echoed = 0
     private var answered = 0
     private var closed = false
+
+    /// A user message coming back from Claude, as opposed to the tool results it also sends as user messages.
+    static func isEcho(_ json: JSONValue) -> Bool {
+        guard json["type"]?.string == "user" else { return false }
+        let content = json["message"]?["content"]
+        return !(content?.array ?? []).contains { $0["type"]?.string == "tool_result" }
+    }
+
+    func noteEcho() {
+        lock.withLock { echoed += 1 }
+    }
 
     init(_ process: DuplexProcess) {
         self.process = process
@@ -185,7 +200,9 @@ final class ClaudeChannel: @unchecked Sendable {
     func turnEnded() {
         let finished = lock.withLock { () -> Bool in
             answered += 1
-            guard answered >= sent, !closed else { return false }
+            // A CLI that sends no echoes is taken to answer each message with a turn of its own.
+            let takenIn = echoed > 0 ? echoed >= sent : answered >= sent
+            guard takenIn, !closed else { return false }
             closed = true
             return true
         }
@@ -258,6 +275,10 @@ public struct ClaudeParser: LineParser, Sendable {
                 }
             }
             return out
+        case "user":
+            // Claude hands tool results back as user messages: the tool is done.
+            let content = json["message"]?["content"]?.array ?? []
+            if content.contains(where: { $0["type"]?.string == "tool_result" }) { return [.toolDone] }
         case "result":
             finished = true
             if json["is_error"]?.bool == true {

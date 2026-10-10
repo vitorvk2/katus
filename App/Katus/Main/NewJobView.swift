@@ -8,6 +8,7 @@ struct NewJobView: View {
     @State private var destination: Destination?
     @State private var isPrivate = false
     @State private var folder: String?
+    @State private var project: String?
     @State private var voice = VoiceInput()
     @State private var sending = false
     @State private var error: String?
@@ -33,6 +34,7 @@ struct NewJobView: View {
                 DeskToggle(destination: $destination)
                 PrivacyToggle(isPrivate: $isPrivate)
                 FolderPicker(folder: $folder)
+                ProjectPicker(project: $project)
                 Spacer()
                 if sending { ProgressView().controlSize(.small) }
                 Button("Start job", action: send)
@@ -56,7 +58,18 @@ struct NewJobView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.top, 40)
         .navigationTitle("New job")
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            takeProject()
+        }
+        .onChange(of: model.newJobProject) { takeProject() }
+    }
+
+    /// "New Job in Project" from the sidebar picks the project once.
+    private func takeProject() {
+        guard let chosen = model.newJobProject else { return }
+        project = chosen
+        model.newJobProject = nil
     }
 
     private func toggleVoice() {
@@ -74,7 +87,8 @@ struct NewJobView: View {
         Task {
             defer { sending = false }
             do {
-                let job = try await model.submit(typed, destination: destination, isPrivate: isPrivate, cwd: folder)
+                let job = try await model.submit(typed, destination: destination, isPrivate: isPrivate, cwd: folder,
+                                                 projectID: project)
                 if destination == .conductor { model.deskJobs[job.id] = true }
                 text = ""
                 destination = nil

@@ -9,14 +9,18 @@ public struct Submission: Codable, Sendable {
     public var destination: Destination?
     public var isPrivate: Bool
     public var cwd: String?
+    /// The project a new job goes in; a continued job keeps its own.
+    public var projectID: String?
 
-    public init(text: String, jobID: String, isNew: Bool, destination: Destination? = nil, isPrivate: Bool = false, cwd: String? = nil) {
+    public init(text: String, jobID: String, isNew: Bool, destination: Destination? = nil, isPrivate: Bool = false,
+                cwd: String? = nil, projectID: String? = nil) {
         self.text = text
         self.jobID = jobID
         self.isNew = isNew
         self.destination = destination
         self.isPrivate = isPrivate
         self.cwd = cwd
+        self.projectID = projectID
     }
 }
 
@@ -113,6 +117,8 @@ public actor Engine {
     private var inboxes: [String: AgentInbox] = [:]
     /// The run answering the user in each job (not a delegated one).
     private var mainRuns: [String: String] = [:]
+    /// The agent of each run at work, so a message to it says who it went to.
+    private var runAgents: [String: Destination] = [:]
     private var delegations: [String: Delegation] = [:]
     /// Jobs whose conductor is waiting on its subtasks (`wait_for`), which is not being stuck.
     private var waitingConductors: [String: Int] = [:]
@@ -251,8 +257,9 @@ public actor Engine {
         guard runs[submission.jobID] == nil else { throw KatusError("job \(submission.jobID) is still running") }
         var job: Job
         if submission.isNew {
+            let project = try submission.projectID.flatMap { try store.project($0) }
             job = Job(id: submission.jobID, title: Job.placeholderTitle(Rules.analyze(submission.text).text),
-                      isPrivate: submission.isPrivate, cwd: submission.cwd)
+                      isPrivate: submission.isPrivate, cwd: submission.cwd, projectID: project?.id)
         } else {
             guard let existing = try store.job(submission.jobID) else { throw KatusError("job \(submission.jobID) not found") }
             job = existing
@@ -512,9 +519,11 @@ public actor Engine {
         let ask: QuestionAsker = { items in await self.askUser(jobID: jobID, destination: destination, items: items, run: run) }
         let inbox = AgentInbox()
         inboxes[run] = inbox
+        runAgents[run] = destination
         if !spec.delegated { mainRuns[jobID] = run }
         defer {
             inboxes[run] = nil
+            runAgents[run] = nil
             if mainRuns[jobID] == run { mainRuns[jobID] = nil }
         }
         let request = AgentRequest(prompt: spec.prompt, system: system, cwd: try spec.workdir ?? workingDirectory(job),
@@ -693,6 +702,8 @@ public actor Engine {
             case .tool(let name, let detail):
                 await record(Event(jobID: jobID, kind: .tool, destination: destination, text: name,
                                    data: tagged(["detail": .string(detail)])))
+            case .toolDone:
+                await hub.publish(Event(jobID: jobID, kind: .progress, destination: destination, text: "toolDone", data: tagged()))
             case .usage(let input, let output, let cost):
                 var data: [String: JSONValue] = ["input": .number(Double(input)), "output": .number(Double(output))]
                 if let cost { data["costUSD"] = .number(cost) }
@@ -701,13 +712,15 @@ public actor Engine {
                 await record(Event(jobID: jobID, kind: .warning, destination: destination, text: text, data: tagged()))
             case .done(let reply, let structured):
                 result = AgentResult(reply: reply, structured: structured)
+                // Kept as soon as it comes: a run steered afterwards answers again, and a process slow
+                // to exit (or stopped then) must not keep the answer out of the timeline.
+                await record(Event(jobID: jobID, kind: .reply, destination: destination, text: reply,
+                                   data: tagged(delegated ? ["delegated": .bool(true)] : [:])))
             }
         }
         try Task.checkCancellation()
         guard var result else { throw AgentError(message: "\(destination.rawValue) ended without a reply") }
         result.session = session
-        await record(Event(jobID: jobID, kind: .reply, destination: destination, text: result.reply,
-                           data: tagged(delegated ? ["delegated": .bool(true)] : [:])))
         return result
     }
 
@@ -844,7 +857,8 @@ public actor Engine {
         guard let delegation = delegations[id] else { throw KatusError("No agent \(id) in this job.") }
         if delegation.state == .running {
             guard await inboxes[id]?.post(text) == true else { throw KatusError("Agent \(id) cannot take messages right now.") }
-            await record(Event(jobID: delegation.jobID, kind: .steer, text: text, data: .object(["run": .string(id)])))
+            await record(Event(jobID: delegation.jobID, kind: .steer, destination: delegation.destination, text: text,
+                               data: .object(["run": .string(id)])))
             return
         }
         guard runs[delegation.jobID] != nil else { throw KatusError("The job is not running.") }
@@ -856,6 +870,10 @@ public actor Engine {
                            title: delegation.title, workdir: delegationWorktrees[id]?.directory ?? jobFolder(delegation.jobID),
                            delegated: true)
         delegationTasks[id] = Task { await self.runDelegation(spec, jobID: delegation.jobID) }
+        // A follow-up is a message to the agent too, shown like one (once the run is taken, so a second
+        // message meanwhile steers it instead of starting another).
+        await record(Event(jobID: delegation.jobID, kind: .steer, destination: delegation.destination, text: text,
+                           data: .object(["run": .string(id)])))
     }
 
     public func stop(delegation id: String) {
@@ -1049,6 +1067,28 @@ public actor Engine {
         return await toolGuard.review(call, context: context, preferred: agentSettings.activeGatekeeper, gemmaAllowed: localModelsOn)
     }
 
+    // MARK: Projects
+
+    /// Creates a project, or renames the one with `id`.
+    public func saveProject(id: String?, name: String) throws -> Project {
+        var project = try id.flatMap { try store.project($0) } ?? Project(name: name)
+        project.name = name
+        project.updatedAt = .now
+        try store.save(project)
+        return project
+    }
+
+    /// Through the engine, like every change to a job, so it never races a running turn's updates.
+    public func deleteProject(_ id: String) throws {
+        try store.deleteProject(id)
+    }
+
+    public func move(job jobID: String, to projectID: String?) throws -> Job? {
+        if let projectID, try store.project(projectID) == nil { throw KatusError("No project \(projectID).") }
+        update(jobID) { $0.projectID = projectID }
+        return try store.job(jobID)
+    }
+
     public func folderRules() throws -> [FolderRule] {
         try store.folderRules()
     }
@@ -1144,7 +1184,8 @@ public actor Engine {
     /// Sends a message to the agent working on the job right now. False when none is running.
     public func steer(_ jobID: String, text: String) async -> Bool {
         guard let run = mainRuns[jobID], let inbox = inboxes[run], await inbox.post(text) else { return false }
-        await record(Event(jobID: jobID, kind: .steer, text: text))
+        await record(Event(jobID: jobID, kind: .steer, destination: runAgents[run], text: text,
+                           data: .object(["run": .string(run)])))
         return true
     }
 

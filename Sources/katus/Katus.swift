@@ -205,7 +205,7 @@ struct Show: AsyncParsableCommand {
                 print("\(time)   > \(clip(event.text ?? ""))")
             case .terminal:
                 if let state = event.data?["state"]?.string { print("\(time)   · terminal \(state): \(event.text ?? "")") }
-            case .usage, .session, .text, .status, .capsule, .run:
+            case .usage, .session, .text, .status, .capsule, .run, .progress:
                 continue
             }
         }
