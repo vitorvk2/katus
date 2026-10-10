@@ -203,7 +203,8 @@ public actor Engine {
             job = existing
             job.status = .running
             job.isPrivate = job.isPrivate || submission.isPrivate
-            if let cwd = submission.cwd { job.cwd = cwd }
+            // A job keeps the folder it started in: its sessions and worktree belong to it.
+            if job.cwd == nil, let cwd = submission.cwd { job.cwd = cwd }
             job.updatedAt = .now
         }
         try store.save(job)

@@ -30,6 +30,7 @@ struct NewJobView: View {
                           level: voice.level,
                           action: toggleVoice)
                 DestinationPicker(selection: $destination)
+                DeskToggle(destination: $destination)
                 PrivacyToggle(isPrivate: $isPrivate)
                 FolderPicker(folder: $folder)
                 Spacer()
@@ -74,6 +75,7 @@ struct NewJobView: View {
             defer { sending = false }
             do {
                 let job = try await model.submit(typed, destination: destination, isPrivate: isPrivate, cwd: folder)
+                if destination == .conductor { model.deskJobs[job.id] = true }
                 text = ""
                 destination = nil
                 isPrivate = false

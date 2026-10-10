@@ -44,8 +44,8 @@ struct JobDetail: View {
         .navigationSubtitle(job.map(Self.subtitle) ?? "")
         .toolbar {
             Picker("View", selection: Binding(get: { model.showsDesk(jobID) }, set: { model.deskJobs[jobID] = $0 })) {
-                Label("Timeline", systemImage: "list.bullet").tag(false)
-                Label("Desk", systemImage: "rectangle.3.group").tag(true)
+                Text("Timeline").tag(false)
+                Text("Desk").tag(true)
             }
             .pickerStyle(.segmented)
             .help("Show the job as a timeline, or as a grid of its agents and terminals")

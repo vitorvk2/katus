@@ -62,7 +62,8 @@ struct Ask: AsyncParsableCommand {
         request.continueLatest = continueLatest ? true : nil
         request.isPrivate = isPrivate
         request.follow = !detach
-        request.cwd = workingDirectory()
+        // A continued job keeps its own folder unless -C names one.
+        if (job == nil && !continueLatest) || directory != nil { request.cwd = workingDirectory() }
         if let agent {
             guard let destination = Destination(alias: agent) else { throw ValidationError("Unknown agent: \(agent)") }
             request.destination = destination
