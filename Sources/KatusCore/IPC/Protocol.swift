@@ -57,6 +57,8 @@ public enum Operation: String, Codable, Sendable {
     case runSchedule
     /// Saves the token in `secret` that Claude logs in with in the sandbox; empty removes it.
     case setClaudeToken
+    /// Docker, the image and the logins in the sandbox, for Settings.
+    case sandboxStatus
     /// Removes a job in Recently Deleted for good, now.
     case purgeJob
     case deletedJobs
@@ -170,6 +172,7 @@ public struct Response: Codable, Sendable {
     public var project: Project?
     public var schedules: [Schedule]?
     public var schedule: Schedule?
+    public var sandbox: SandboxStatus?
     public var policy: FolderPolicyInfo?
     public var verdict: GuardCheck?
     public var delegation: Delegation?

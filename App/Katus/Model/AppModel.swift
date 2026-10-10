@@ -18,6 +18,8 @@ final class AppModel {
     /// Folders of jobs the user keeps together, by name.
     private(set) var projects: [Project] = []
     private(set) var schedules: [Schedule] = []
+    /// Docker, the image and the logins in the sandbox; read when Settings shows them.
+    private(set) var sandboxStatus: SandboxStatus?
     /// The project the next job started from the main window goes in ("New Job in Project").
     var newJobProject: String?
     private(set) var decisions: [Decision] = []
@@ -598,6 +600,10 @@ final class AppModel {
     }
 
     /// Saves the key in the engine; an empty key removes it.
+    func loadSandboxStatus() async {
+        sandboxStatus = try? await link.call(Request(op: .sandboxStatus)).sandbox
+    }
+
     func setClaudeToken(_ token: String) async throws {
         var request = Request(op: .setClaudeToken)
         request.secret = token

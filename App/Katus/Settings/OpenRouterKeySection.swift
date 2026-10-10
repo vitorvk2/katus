@@ -7,23 +7,34 @@ struct OpenRouterKeySection: View {
     @State private var draft = ""
     @State private var saving = false
     @State private var error: String?
+    @State private var changing = false
 
     var body: some View {
         Section {
-            if let hint = model.settings?.openRouterKeyHint {
-                LabeledContent("Saved key", value: hint)
-            }
-            SecureField("API key", text: $draft, prompt: Text("sk-or-v1-…"))
-                .onSubmit(save)
-            HStack {
-                Button("Save key", action: save)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
-                if model.settings?.openRouterKeyHint != nil {
-                    Button("Remove key", role: .destructive, action: remove)
-                        .disabled(saving)
+            if let hint = model.settings?.openRouterKeyHint, !changing {
+                LabeledContent("Key") {
+                    HStack {
+                        Text(hint).monospaced().foregroundStyle(.secondary)
+                        Button("Change…") { changing = true }
+                        Button("Remove", role: .destructive, action: remove)
+                            .disabled(saving)
+                    }
                 }
-                Spacer()
-                if saving { ProgressView().controlSize(.small) }
+            } else {
+                SecureField("API key", text: $draft, prompt: Text("sk-or-v1-…"))
+                    .onSubmit(save)
+                HStack {
+                    Button("Save Key", action: save)
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
+                    if model.settings?.openRouterKeyHint != nil {
+                        Button("Cancel") {
+                            draft = ""
+                            changing = false
+                        }
+                    }
+                    Spacer()
+                    if saving { ProgressView().controlSize(.small) }
+                }
             }
             if let error {
                 Text(error).font(.callout).foregroundStyle(.orange)
@@ -56,6 +67,7 @@ struct OpenRouterKeySection: View {
             do {
                 try await model.setOpenRouterKey(key)
                 draft = ""
+                changing = false
             } catch {
                 self.error = "Could not save the key: \(error.localizedDescription)"
             }

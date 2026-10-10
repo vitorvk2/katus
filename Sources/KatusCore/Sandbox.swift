@@ -109,6 +109,10 @@ public enum Sandbox {
         return result.stdout
     }
 
+    static func isInstalled() async -> Bool {
+        (try? await docker(["--version"], timeout: .seconds(10))) != nil
+    }
+
     static func isRunning() async -> Bool {
         (try? await docker(["info", "--format", "{{.ServerVersion}}"], timeout: .seconds(15))) != nil
     }
@@ -186,6 +190,25 @@ public enum Sandbox {
         return candidates.sorted { $0.count > $1.count }.filter { seen.insert($0).inserted }
     }
 
+    /// What Settings shows about the sandbox: Docker, the image, and who can log in inside it.
+    public static func status(claudeToken: Bool, bridgePort: Int, bridgeProblem: String?) async -> SandboxStatus {
+        let docker: SandboxStatus.Docker
+        if await isRunning() {
+            docker = .running
+        } else {
+            docker = await isInstalled() ? .stopped : .missing
+        }
+        var image = false
+        if docker == .running { image = (try? await Sandbox.docker(["image", "inspect", Sandbox.image], timeout: .seconds(15))) != nil }
+        let files = FileManager.default
+        return SandboxStatus(
+            docker: docker, imageReady: image, image: Sandbox.image, claude: claudeToken,
+            codex: files.fileExists(atPath: homeFolder.appending(path: ".codex/auth.json").path)
+                || files.fileExists(atPath: Paths.home.appending(path: ".codex/auth.json").path),
+            agy: files.fileExists(atPath: homeFolder.appending(path: ".gemini/antigravity-cli/antigravity-oauth-token").path),
+            bridgePort: bridgePort, bridgeProblem: bridgeProblem)
+    }
+
     /// Containers a previous engine left behind, stopped hard before it could remove them.
     public static func removeLeftovers() async {
         guard await isRunning(),
@@ -216,4 +239,23 @@ public enum Sandbox {
             chmod(copy.path, 0o600)
         }
     }
+}
+
+/// The sandbox as Settings shows it.
+public struct SandboxStatus: Codable, Sendable, Equatable {
+    public enum Docker: String, Codable, Sendable {
+        case running, stopped, missing
+    }
+
+    public var docker: Docker
+    public var imageReady: Bool
+    public var image: String
+    /// Who has a login in the container: Claude a token of its own, Codex the user's copied login,
+    /// agy one made inside it.
+    public var claude: Bool
+    public var codex: Bool
+    public var agy: Bool
+    /// 0 while the bridge is off.
+    public var bridgePort: Int
+    public var bridgeProblem: String?
 }

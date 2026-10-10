@@ -1,7 +1,7 @@
 import KatusCore
 import SwiftUI
 
-/// The on-device models, which cloud agents Katus may use, how code jobs run, and the OpenRouter key.
+/// The on-device models, which cloud agents Katus may use, and the OpenRouter key.
 struct AgentsSettings: View {
     @Environment(AppModel.self) private var model
     @State private var agents = AgentSettings()
@@ -24,25 +24,6 @@ struct AgentsSettings: View {
             } footer: {
                 Text("When an agent is off, the gatekeeper does not offer it, and requests that name it go to the closest one that is on.")
             }
-
-            Section {
-                Toggle(isOn: $agents.worktrees) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Run code jobs in their own worktree")
-                        Text("Agents work on a katus/… branch in a separate copy of the repository. You review the changes, then merge them or open a pull request.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            } header: {
-                Text("Code")
-            } footer: {
-                Text(agents.worktrees
-                     ? "Agents never stop for permission on routine work. The guard asks you before anything irreversible or outside the folder; each folder's rules are in the job's inspector."
-                     : "Agents change files in your checkout directly. The guard still asks before anything irreversible or outside the folder.")
-            }
-
-            SandboxSection(agents: $agents)
 
             OpenRouterKeySection()
         }

@@ -180,6 +180,11 @@ public final class EngineServer: @unchecked Sendable {
             r.settings = await engine.settings()
             try await connection.write(r)
 
+        case .sandboxStatus:
+            var r = Response(kind: .ok)
+            r.sandbox = await engine.sandboxStatus()
+            try await connection.write(r)
+
         case .setClaudeToken:
             try await engine.setClaudeToken(request.secret)
             var r = Response(kind: .ok)

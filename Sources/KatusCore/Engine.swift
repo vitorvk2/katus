@@ -222,6 +222,10 @@ public actor Engine {
         try SecretStore.setClaudeToken(token)
     }
 
+    public func sandboxStatus() async -> SandboxStatus {
+        await Sandbox.status(claudeToken: SecretStore.claudeToken() != nil, bridgePort: bridge.port, bridgeProblem: bridgeProblem)
+    }
+
     /// Opens the bridge on the port in Settings, or closes it when it is turned off.
     public func startBridge() {
         bridgeProblem = nil
