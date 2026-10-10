@@ -49,6 +49,12 @@ public enum Operation: String, Codable, Sendable {
     /// Moves the job to Recently Deleted; it goes for good after a week.
     case deleteJob
     case restoreJob
+    case schedules
+    /// Creates or updates the schedule in `schedule`.
+    case saveSchedule
+    case deleteSchedule
+    /// Runs the schedule in `scheduleID` now, out of turn.
+    case runSchedule
     /// Removes a job in Recently Deleted for good, now.
     case purgeJob
     case deletedJobs
@@ -95,6 +101,8 @@ public struct Request: Codable, Sendable {
     public var path: String?
     public var title: String?
     public var attachments: [String]?
+    public var schedule: Schedule?
+    public var scheduleID: String?
     public var content: String?
     public var aboutUser: Bool?
     public var approve: Bool?
@@ -158,6 +166,8 @@ public struct Response: Codable, Sendable {
     public var rules: [FolderRule]?
     public var projects: [Project]?
     public var project: Project?
+    public var schedules: [Schedule]?
+    public var schedule: Schedule?
     public var policy: FolderPolicyInfo?
     public var verdict: GuardCheck?
     public var delegation: Delegation?

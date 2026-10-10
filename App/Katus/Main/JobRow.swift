@@ -23,6 +23,12 @@ struct JobRow: View {
                             .lineLimit(1)
                             .help((folder as NSString).abbreviatingWithTildeInPath)
                     }
+                    if job.scheduleID != nil {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Scheduled")
+                            .help("Started by a schedule")
+                    }
                     if let worktree = job.worktree {
                         Image(systemName: "arrow.triangle.branch")
                             .foregroundStyle(.secondary)

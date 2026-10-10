@@ -82,7 +82,8 @@ import Testing
 
         let list = try #require(await server.handle(.object(["jsonrpc": .string("2.0"), "id": .number(2), "method": .string("tools/list")])))
         let names = list["result"]?["tools"]?.array?.compactMap { $0["name"]?.string }
-        #expect(names == ["memory_search", "memory_read", "memory_write", "job_context", "recent_jobs"])
+        #expect(names == ["memory_search", "memory_read", "memory_write", "job_context", "recent_jobs",
+                          "schedule_create", "schedule_list", "schedule_delete"])
 
         #expect(await server.handle(.object(["jsonrpc": .string("2.0"), "method": .string("notifications/initialized")])) == nil)
         let unknown = try #require(await server.handle(.object(["jsonrpc": .string("2.0"), "id": .number(3), "method": .string("nope")])))

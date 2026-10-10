@@ -18,6 +18,8 @@ struct MainWindow: View {
                 RoutingLog()
             case .memory:
                 MemoryView()
+            case .schedules:
+                SchedulesView()
             case .newJob, nil:
                 NewJobView()
             }

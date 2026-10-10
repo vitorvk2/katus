@@ -12,6 +12,9 @@ public struct Submission: Codable, Sendable {
     /// The project a new job goes in; a continued job keeps its own.
     public var projectID: String?
     public var attachments: [String]?
+    /// A new job's name, which the gatekeeper then keeps; a schedule names its jobs after itself.
+    public var title: String?
+    public var scheduleID: String?
 
     public init(text: String, jobID: String, isNew: Bool, destination: Destination? = nil, isPrivate: Bool = false,
                 cwd: String? = nil, projectID: String? = nil, attachments: [String]? = nil) {
@@ -245,7 +248,9 @@ public actor Engine {
     and summaries of earlier jobs. Call memory_search before assuming facts about the user, their projects or earlier work, \
     and memory_read to open a result. When the user asks you to remember something, or states a lasting preference \
     or decision, save it with memory_write (about_user true for facts about them, false for knowledge about tools and projects). \
-    job_context returns this job's summary and recent_jobs lists earlier jobs.
+    job_context returns this job's summary and recent_jobs lists earlier jobs. When the user asks for something \
+    to happen on its own at set times (every morning, every few hours), set it up with schedule_create; \
+    schedule_list and schedule_delete manage what is set up.
     """
 
     /// The executable that serves the memory tools (`katus mcp`).
@@ -256,12 +261,17 @@ public actor Engine {
     // MARK: Public API
 
     public func submit(_ submission: Submission) async throws -> Job {
+        try submitNow(submission)
+    }
+
+    private func submitNow(_ submission: Submission) throws -> Job {
         guard runs[submission.jobID] == nil else { throw KatusError("job \(submission.jobID) is still running") }
         var job: Job
         if submission.isNew {
             let project = try submission.projectID.flatMap { try store.project($0) }
-            job = Job(id: submission.jobID, title: Job.placeholderTitle(Rules.analyze(submission.text).text),
+            job = Job(id: submission.jobID, title: submission.title ?? Job.placeholderTitle(Rules.analyze(submission.text).text),
                       isPrivate: submission.isPrivate, cwd: submission.cwd, projectID: project?.id)
+            job.scheduleID = submission.scheduleID
         } else {
             guard let existing = try store.job(submission.jobID) else { throw KatusError("job \(submission.jobID) not found") }
             job = existing
@@ -377,7 +387,7 @@ public actor Engine {
             await record(Event(jobID: jobID, kind: .warning, destination: route.destination,
                                text: "\(route.destination.rawValue) cannot open attached files; it only gets their paths"))
         }
-        if submission.isNew, let title = route.title, !title.isEmpty { update(jobID) { $0.title = title } }
+        if submission.isNew, submission.title == nil, let title = route.title, !title.isEmpty { update(jobID) { $0.title = title } }
         await recordDecision(jobID: jobID, input: analysis.text, route: route)
 
         var status = JobStatus.done
@@ -1251,6 +1261,86 @@ public actor Engine {
             guard !trimmed.isEmpty else { throw KatusError("The summary came back empty.") }
             return trimmed
         }
+    }
+
+    // MARK: Schedules
+
+    public func schedules() throws -> [Schedule] {
+        try store.schedules()
+    }
+
+    /// Creates or updates a schedule. Its next run is worked out again from now whenever it is saved.
+    public func saveSchedule(_ input: Schedule) throws -> Schedule {
+        var schedule = input
+        schedule.name = schedule.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        schedule.prompt = schedule.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !schedule.name.isEmpty else { throw KatusError("A schedule needs a name.") }
+        guard !schedule.prompt.isEmpty else { throw KatusError("A schedule needs a request to send.") }
+        guard schedule.rule.isValid else { throw KatusError("A schedule needs a time of day or an interval.") }
+        if let projectID = schedule.projectID, try store.project(projectID) == nil { schedule.projectID = nil }
+        if let existing = try store.schedule(schedule.id) {
+            schedule.createdAt = existing.createdAt
+            schedule.lastRunAt = existing.lastRunAt
+            schedule.lastJobID = existing.lastJobID
+        }
+        schedule.nextRunAt = schedule.enabled ? schedule.rule.next(after: .now) : nil
+        schedule.updatedAt = .now
+        try store.save(schedule)
+        return schedule
+    }
+
+    public func deleteSchedule(_ id: String) throws {
+        try store.deleteSchedule(id)
+    }
+
+    /// Runs a schedule now, out of turn; its next run stays as it was.
+    public func runSchedule(_ id: String) async throws -> Job {
+        guard var schedule = try store.schedule(id) else { throw KatusError("No schedule \(id).") }
+        let job = try start(schedule)
+        schedule.lastRunAt = .now
+        schedule.lastJobID = job.id
+        try store.save(schedule)
+        return job
+    }
+
+    /// Starts the schedules that are due. A run missed while the Mac slept or the engine was off happens
+    /// once, as soon as it can, and the schedule goes on from there.
+    public func runDueSchedules(now: Date = .now) {
+        guard let due = try? store.schedules().filter({ $0.enabled && ($0.nextRunAt ?? .distantFuture) <= now }) else { return }
+        for var schedule in due {
+            do {
+                let job = try start(schedule)
+                schedule.lastJobID = job.id
+                Log.info("schedule \(schedule.id) (\(schedule.name)) started job \(job.id)")
+            } catch {
+                Log.warn("schedule \(schedule.id) (\(schedule.name)) did not run: \(error.localizedDescription)")
+            }
+            schedule.lastRunAt = now
+            schedule.nextRunAt = Self.nextRun(of: schedule.rule, due: schedule.nextRunAt ?? now, now: now)
+            try? store.save(schedule)
+        }
+    }
+
+    /// The run after one that was due: an interval counts from when the run was due, not from when the
+    /// engine got to it, so runs keep their pace; runs missed meanwhile are skipped.
+    static func nextRun(of rule: ScheduleRule, due: Date, now: Date) -> Date? {
+        var next = rule.next(after: rule.interval == nil ? now : due)
+        while let candidate = next, candidate <= now { next = rule.next(after: candidate) }
+        return next
+    }
+
+    /// One run: a job of its own, or the next turn of the job the last run left.
+    private func start(_ schedule: Schedule) throws -> Job {
+        if schedule.continues, let last = schedule.lastJobID, let job = try store.job(last), job.deletedAt == nil {
+            guard runs[last] == nil else { throw KatusError("its job \(last) is still running") }
+            return try submitNow(Submission(text: schedule.prompt, jobID: last, isNew: false, destination: schedule.destination,
+                                            isPrivate: schedule.isPrivate, cwd: schedule.cwd))
+        }
+        var submission = Submission(text: schedule.prompt, jobID: Job.newID(), isNew: true, destination: schedule.destination,
+                                    isPrivate: schedule.isPrivate, cwd: schedule.cwd, projectID: schedule.projectID)
+        submission.title = schedule.name
+        submission.scheduleID = schedule.id
+        return try submitNow(submission)
     }
 
     // MARK: Projects

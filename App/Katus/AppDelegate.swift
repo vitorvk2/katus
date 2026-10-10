@@ -74,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     model.selection = switch job {
                     case "routing": .routing
                     case "memory": .memory
+                    case "schedules": .schedules
                     case "new": .newJob
                     default: .job(job)
                     }

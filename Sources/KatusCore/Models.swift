@@ -68,6 +68,8 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
     public var worktree: Worktree?
     /// The project the job belongs to, if the user put it in one.
     public var projectID: String?
+    /// The schedule that started the job, for a job Katus ran on its own.
+    public var scheduleID: String?
     /// Set when the user deleted the job: it waits in Recently Deleted and is removed for good after
     /// `Job.deletionDays`.
     public var deletedAt: Date?

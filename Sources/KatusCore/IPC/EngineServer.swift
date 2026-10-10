@@ -269,6 +269,28 @@ public final class EngineServer: @unchecked Sendable {
             try await engine.deleteProject(id)
             try await connection.write(Response(kind: .ok))
 
+        case .schedules:
+            var r = Response(kind: .ok)
+            r.schedules = try await engine.schedules()
+            try await connection.write(r)
+
+        case .saveSchedule:
+            guard let schedule = request.schedule else { throw KatusError("saveSchedule needs a schedule") }
+            var r = Response(kind: .ok)
+            r.schedule = try await engine.saveSchedule(schedule)
+            try await connection.write(r)
+
+        case .deleteSchedule:
+            guard let id = request.scheduleID else { throw KatusError("deleteSchedule needs scheduleID") }
+            try await engine.deleteSchedule(id)
+            try await connection.write(Response(kind: .ok))
+
+        case .runSchedule:
+            guard let id = request.scheduleID else { throw KatusError("runSchedule needs scheduleID") }
+            var r = Response(kind: .ok)
+            r.job = try await engine.runSchedule(id)
+            try await connection.write(r)
+
         case .deleteJob:
             var r = Response(kind: .ok)
             r.job = try await engine.delete(job: try resolve(request.jobID))

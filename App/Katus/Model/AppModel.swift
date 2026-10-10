@@ -17,6 +17,7 @@ final class AppModel {
     private(set) var deletedJobs: [Job] = []
     /// Folders of jobs the user keeps together, by name.
     private(set) var projects: [Project] = []
+    private(set) var schedules: [Schedule] = []
     /// The project the next job started from the main window goes in ("New Job in Project").
     var newJobProject: String?
     private(set) var decisions: [Decision] = []
@@ -106,7 +107,8 @@ final class AppModel {
         static let settings = Refresh(rawValue: 1 << 4)
         static let requests = Refresh(rawValue: 1 << 5)
         static let projects = Refresh(rawValue: 1 << 6)
-        static let all: Refresh = [.jobs, .decisions, .status, .memory, .settings, .requests, .projects]
+        static let schedules = Refresh(rawValue: 1 << 7)
+        static let all: Refresh = [.jobs, .decisions, .status, .memory, .settings, .requests, .projects, .schedules]
     }
 
     func start() {
@@ -358,9 +360,10 @@ final class AppModel {
             async let questions = parts.contains(.requests) ? link.call(Request(op: .questions)).questions : nil
             async let projects = parts.contains(.projects) ? link.call(Request(op: .projects)).projects : nil
             async let deleted = parts.contains(.jobs) ? link.call(Request(op: .deletedJobs)).jobs : nil
+            async let schedules = parts.contains(.schedules) ? link.call(Request(op: .schedules)).schedules : nil
             let fetched = try await (jobs: jobs, decisions: decisions, status: status, proposals: proposals,
                                      knowledge: knowledge, settings: settings, approvals: approvals, questions: questions,
-                                     projects: projects, deleted: deleted)
+                                     projects: projects, deleted: deleted, schedules: schedules)
             // A newer refresh is out and writes what it fetched; what only this one fetched comes again.
             guard generation == refreshGeneration else {
                 scheduleRefresh(parts)
@@ -378,6 +381,7 @@ final class AppModel {
             }
             if parts.contains(.settings) { self.settings = fetched.settings }
             if parts.contains(.projects) { self.projects = fetched.projects ?? [] }
+            if parts.contains(.schedules) { self.schedules = fetched.schedules ?? [] }
             if parts.contains(.requests) {
                 // A request that opened or closed while the lists were out is newer than they are.
                 if epoch == requestEpoch {

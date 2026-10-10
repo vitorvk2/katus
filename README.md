@@ -129,6 +129,24 @@ Delete a job from its menu, the trash button in its toolbar or ⌘⌫. It waits 
 the bottom of the sidebar, where it can be restored, for 7 days; then the engine removes it for good
 with its folder (a worktree's branch is kept). `katus delete <job>` and `katus restore <job>` do the same.
 
+### Scheduling
+
+A schedule is a request Katus sends on its own at set times: at times of day (every day, or on the
+days picked) or every few hours. Each run starts a job named after the schedule, or continues the job
+of the run before, so the agent remembers what it found then. Set them up in the app (Schedules in
+the sidebar), with `katus schedule add`, or by asking an agent ("every weekday at 8, summarize my
+email"): Claude and Codex have `schedule_create`, `schedule_list` and `schedule_delete`.
+
+```sh
+katus schedule add --name "Resumo" --at 08:00 --days mon,tue,wed,thu,fri "Resuma meus emails"
+katus schedule add --name "Monitor" --every 2h --to claude --continues "Veja se saiu versão nova do Swift"
+katus schedule                 # list, with the next run of each
+katus schedule run <id>        # run one now; pause, resume and remove work the same way
+```
+
+The engine checks schedules twice a minute. A run missed while the Mac slept happens once when it
+wakes, and the schedule goes on from there.
+
 ### Compacting
 
 A long conversation can be folded into a summary: type `/compact` in its composer (or

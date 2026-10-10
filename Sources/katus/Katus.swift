@@ -11,7 +11,7 @@ struct Katus: AsyncParsableCommand {
         subcommands: [
             Ask.self, Jobs.self, Show.self, Cancel.self, Status.self, Decisions.self, Correct.self,
             Approve.self, Deny.self, Answer.self, Tell.self, Rules.self, GuardCommand.self, Changes.self, Merge.self, PullRequest.self, Discard.self,
-            Memory.self, MCP.self, Daemon.self, Install.self, Uninstall.self, BackupCommand.self, Compact.self, Delete.self, Restore.self,
+            Memory.self, MCP.self, Daemon.self, Install.self, Uninstall.self, BackupCommand.self, Compact.self, Delete.self, Restore.self, ScheduleCommand.self,
         ],
         defaultSubcommand: Ask.self
     )

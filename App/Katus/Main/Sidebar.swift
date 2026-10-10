@@ -54,6 +54,8 @@ struct Sidebar: View {
                     .tag(SidebarItem.memory)
                 Label("Routing log", systemImage: "arrow.triangle.branch")
                     .tag(SidebarItem.routing)
+                Label("Schedules", systemImage: "clock.arrow.circlepath")
+                    .tag(SidebarItem.schedules)
             }
             if query.isEmpty {
                 Section {

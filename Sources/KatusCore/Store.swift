@@ -15,6 +15,8 @@ extension Job: FetchableRecord, PersistableRecord {
     public static let databaseTableName = "job"
 }
 
+extension Schedule: FetchableRecord, PersistableRecord {}
+
 extension Project: FetchableRecord, PersistableRecord {
     public static let databaseTableName = "project"
 }
@@ -163,6 +165,28 @@ public final class Store: Sendable {
         migrator.registerMigration("v7-deleted-jobs") { db in
             try db.alter(table: "job") { t in
                 t.add(column: "deletedAt", .datetime)
+            }
+        }
+        migrator.registerMigration("v8-schedules") { db in
+            try db.create(table: "schedule") { t in
+                t.primaryKey("id", .text)
+                t.column("name", .text).notNull()
+                t.column("prompt", .text).notNull()
+                t.column("rule", .text).notNull()
+                t.column("destination", .text)
+                t.column("cwd", .text)
+                t.column("projectID", .text)
+                t.column("isPrivate", .boolean).notNull()
+                t.column("continues", .boolean).notNull()
+                t.column("enabled", .boolean).notNull()
+                t.column("nextRunAt", .datetime)
+                t.column("lastRunAt", .datetime)
+                t.column("lastJobID", .text)
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.alter(table: "job") { t in
+                t.add(column: "scheduleID", .text)
             }
         }
         try migrator.migrate(db)
@@ -372,6 +396,25 @@ public final class Store: Sendable {
 
     public func save(_ project: Project) throws {
         try db.write { try project.save($0) }
+    }
+
+    // MARK: Schedules
+
+    public func schedules() throws -> [Schedule] {
+        try db.read { try Schedule.order(Column("name").collating(.localizedCaseInsensitiveCompare)).fetchAll($0) }
+    }
+
+    public func schedule(_ id: String) throws -> Schedule? {
+        try db.read { try Schedule.fetchOne($0, key: id) }
+    }
+
+    public func save(_ schedule: Schedule) throws {
+        try db.write { try schedule.save($0) }
+    }
+
+    /// Deletes the schedule; the jobs it ran stay.
+    public func deleteSchedule(_ id: String) throws {
+        try db.write { db in _ = try Schedule.deleteOne(db, key: id) }
     }
 
     /// Deletes the project; its jobs stay, outside any project.

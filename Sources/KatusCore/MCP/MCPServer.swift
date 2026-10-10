@@ -115,6 +115,33 @@ public final class MCPServer: @unchecked Sendable {
                 "query": .object(["type": .string("string"), "description": .string("Optional words to filter titles.")]),
             ], required: []),
         ]),
+        .object([
+            "name": .string("schedule_create"),
+            "description": .string("Set up a request Katus sends on its own at set times, such as a morning digest or a monitor every few hours. Give either times (with optional weekdays) or every_minutes. Each run starts a new job named after the schedule, unless continue is true."),
+            "inputSchema": schema([
+                "name": .object(["type": .string("string"), "description": .string("Short name in the user's language; it names the jobs it runs.")]),
+                "request": .object(["type": .string("string"), "description": .string("What to send each time. The agent that runs it does not see this conversation: make it complete and self-contained.")]),
+                "times": .object(["type": .string("array"), "items": .object(["type": .string("string")]),
+                                  "description": .string("Times of day, 24-hour HH:MM, in the Mac's time zone.")]),
+                "weekdays": .object(["type": .string("array"),
+                                     "items": .object(["type": .string("string"), "enum": .array(ScheduleRule.weekdayNames.map { .string($0.lowercased()) })]),
+                                     "description": .string("Days it runs; leave out for every day.")]),
+                "every_minutes": .object(["type": .string("integer"), "description": .string("Minutes between runs, instead of times.")]),
+                "agent": .object(["type": .string("string"), "enum": agentNames, "description": .string("Leave out to let Katus pick.")]),
+                "folder": .object(["type": .string("string"), "description": .string("Folder the runs work in, if any.")]),
+                "continue": .object(["type": .string("boolean"), "description": .string("Each run continues the job of the run before, so it remembers what it found then.")]),
+            ], required: ["name", "request"]),
+        ]),
+        .object([
+            "name": .string("schedule_list"),
+            "description": .string("The schedules Katus runs on its own, with their ids, times and next run."),
+            "inputSchema": schema([:], required: []),
+        ]),
+        .object([
+            "name": .string("schedule_delete"),
+            "description": .string("Delete a schedule by its id. The jobs it ran stay."),
+            "inputSchema": schema(["id": .object(["type": .string("string")])], required: ["id"]),
+        ]),
     ]
 
     static let agentNames: JSONValue = .array(["codex", "claude", "agy", "local", "heavy", "openrouter"].map { .string($0) })
@@ -242,6 +269,46 @@ public final class MCPServer: @unchecked Sendable {
             return jobs.prefix(15).map { job in
                 "\(job.id) \(job.title) (\(job.status.rawValue), \(job.lastDestination?.rawValue ?? "-"), \(job.updatedAt.formatted(date: .abbreviated, time: .shortened)))"
             }.joined(separator: "\n")
+
+        case "schedule_create":
+            guard let name = arguments["name"]?.string, let prompt = arguments["request"]?.string else {
+                throw KatusError("name and request are required")
+            }
+            let times = try (arguments["times"]?.array ?? []).map { try ScheduleRule.minutes(of: $0.string ?? "") }
+            let weekdays = (arguments["weekdays"]?.array ?? []).compactMap { value in
+                value.string.flatMap { day in ScheduleRule.weekdayNames.firstIndex { $0.lowercased() == day.lowercased() } }.map { $0 + 1 }
+            }
+            let rule = arguments["every_minutes"]?.int.map(ScheduleRule.every(minutes:)) ?? .daily(at: times, on: weekdays)
+            // A schedule set up in a private job keeps its runs on this Mac too.
+            var isPrivate = false
+            if let jobID {
+                var lookup = Request(op: .job)
+                lookup.jobID = jobID
+                isPrivate = (try? await engine(lookup).job?.isPrivate) ?? false
+            }
+            var request = Request(op: .saveSchedule)
+            request.schedule = Schedule(name: name, prompt: prompt, rule: rule,
+                                        destination: arguments["agent"]?.string.flatMap(Destination.init(alias:)),
+                                        cwd: arguments["folder"]?.string, isPrivate: isPrivate,
+                                        continues: arguments["continue"]?.bool ?? false)
+            guard let saved = try await engine(request).schedule else { throw KatusError("the engine did not save it") }
+            let next = saved.nextRunAt?.formatted(date: .abbreviated, time: .shortened) ?? "none"
+            return "Scheduled \"\(saved.name)\" (\(saved.id)): \(saved.rule.summary). Next run: \(next)."
+
+        case "schedule_list":
+            let schedules = try await engine(Request(op: .schedules)).schedules ?? []
+            guard !schedules.isEmpty else { return "No schedules." }
+            return schedules.map { schedule in
+                let next = schedule.nextRunAt?.formatted(date: .abbreviated, time: .shortened) ?? "none"
+                return "\(schedule.id) \(schedule.name): \(schedule.rule.summary)\(schedule.enabled ? "" : " (paused)"), next \(next). Sends: \(schedule.prompt.prefix(200))"
+            }.joined(separator: "\n")
+
+        case "schedule_delete":
+            guard let id = arguments["id"]?.string else { throw KatusError("id is required") }
+            var request = Request(op: .deleteSchedule)
+            request.scheduleID = id
+            _ = try await engine(request)
+            return "Deleted schedule \(id)."
 
         default:
             throw KatusError("unknown tool \(name)")

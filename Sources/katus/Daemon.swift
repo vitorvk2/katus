@@ -41,6 +41,13 @@ struct Daemon: AsyncParsableCommand {
             }
         }
         termination.resume()
+        // Schedules are checked twice a minute, so a run starts within half a minute of its time.
+        Task {
+            while true {
+                await engine.runDueSchedules()
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
         while true {
             try await Task.sleep(for: .seconds(3600))
             await engine.purgeExpired()
