@@ -84,9 +84,6 @@ struct Sidebar: View {
                 Section(group.title) {
                     ForEach(group.jobs) { job in
                         JobRow(job: job, waiting: waiting.contains(job.id))
-                            // A job moving to another section (Running, Today) gets a fresh row: the list
-                            // could leave a stale picture of the old one drawn over it.
-                            .id("\(group.id)/\(job.id)")
                             .tag(SidebarItem.job(job.id))
                             .draggable(job.id)
                             .contextMenu { jobMenu(job) }

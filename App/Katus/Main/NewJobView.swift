@@ -95,6 +95,9 @@ struct NewJobView: View {
                 text = ""
                 destination = nil
                 isPrivate = false
+                // The sidebar puts the row in first: a row created already selected can be drawn with a
+                // white highlight that hides its text.
+                try? await Task.sleep(for: .milliseconds(80))
                 model.selection = .job(job.id)
             } catch {
                 self.error = error.localizedDescription
