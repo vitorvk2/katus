@@ -31,6 +31,27 @@ import Testing
         #expect(try store.projects().map(\.name) == ["aprendizado"])
     }
 
+    @Test func backupsCopyALiveDatabaseAndKeepTheLatestDays() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "katus-live-\(UUID().uuidString).sqlite")
+        let store = try Store(path: file)
+        try store.save(Job(id: "jb", title: "still in the log", isPrivate: false, cwd: nil))
+        let folder = FileManager.default.temporaryDirectory.appending(path: "katus-backups-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: folder.appending(path: "notes.txt"))
+        let backups = Backups(folder: folder, keep: 2)
+        let day: TimeInterval = 86_400
+        for offset in 0..<3 { try backups.run(database: file, now: Date(timeIntervalSince1970: 1_791_633_600 + Double(offset) * day)) }
+
+        let kept = try backups.copies().map(\.lastPathComponent)
+        #expect(kept == ["katus-2026-10-12.sqlite", "katus-2026-10-11.sqlite"])
+        #expect(FileManager.default.fileExists(atPath: folder.appending(path: "notes.txt").path))
+        // The copy stands alone and holds what the live database had not checkpointed yet.
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+        #expect(names == ["katus-2026-10-11.sqlite", "katus-2026-10-12.sqlite", "notes.txt"])
+        let copy = try Store(path: folder.appending(path: "katus-2026-10-12.sqlite"))
+        #expect(try copy.job("jb")?.title == "still in the log")
+    }
+
     @Test func turnsPairInputsWithReplies() throws {
         let store = try makeStore()
         try store.save(Job(id: "j2", title: "t", isPrivate: false, cwd: nil))

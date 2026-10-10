@@ -77,7 +77,36 @@ enum LaunchAgent {
     static var domain: String { "gui/\(getuid())" }
 
     static var isLoaded: Bool {
+        isLoaded(label)
+    }
+
+    static func isLoaded(_ label: String) -> Bool {
         launchctl(["print", "\(domain)/\(label)"]) == 0
+    }
+
+    /// Writes the job's plist and (re)loads it.
+    static func load(_ plist: [String: Any], label: String, at url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try data.write(to: url)
+        launchctl(["bootout", "\(domain)/\(label)"])
+        // bootout returns before the old job is gone; bootstrapping too early fails with EIO (5).
+        var code: Int32 = -1
+        for _ in 0..<20 {
+            if isLoaded(label) {
+                usleep(250_000)
+                continue
+            }
+            code = launchctl(["bootstrap", domain, url.path])
+            if code == 0 { break }
+            usleep(250_000)
+        }
+        guard code == 0 else { throw KatusError("launchctl bootstrap of \(label) failed with code \(code)") }
+    }
+
+    static func unload(label: String, at url: URL) throws {
+        launchctl(["bootout", "\(domain)/\(label)"])
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
 
     @discardableResult
@@ -112,32 +141,16 @@ struct Install: ParsableCommand {
         sign(target, identity: config.signingIdentity)
 
         let log = Paths.logs.appending(path: "engine.log").path
-        let plist: [String: Any] = [
+        try LaunchAgent.load([
             "Label": LaunchAgent.label,
             "ProgramArguments": [target.path, "daemon"],
             "RunAtLoad": true,
             "KeepAlive": true,
             "StandardOutPath": log,
             "StandardErrorPath": log,
-        ]
-        try fm.createDirectory(at: LaunchAgent.plist.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
-        try data.write(to: LaunchAgent.plist)
-
-        LaunchAgent.launchctl(["bootout", "\(LaunchAgent.domain)/\(LaunchAgent.label)"])
-        // bootout returns before the old job is gone; bootstrapping too early fails with EIO (5).
-        var code: Int32 = -1
-        for _ in 0..<20 {
-            if LaunchAgent.isLoaded {
-                usleep(250_000)
-                continue
-            }
-            code = LaunchAgent.launchctl(["bootstrap", LaunchAgent.domain, LaunchAgent.plist.path])
-            if code == 0 { break }
-            usleep(250_000)
-        }
-        guard code == 0 else { throw KatusError("launchctl bootstrap failed with code \(code)") }
+        ], label: LaunchAgent.label, at: LaunchAgent.plist)
         print("Installed \(target.path) and started \(LaunchAgent.label).")
+        print(try BackupAgent.install(binary: target, settings: config.backup))
         print("Config: \(Paths.config.path)")
         print("Logs:   \(log)")
     }
@@ -165,10 +178,53 @@ struct Uninstall: ParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Stop the engine and remove the LaunchAgent (data is kept).")
 
     func run() throws {
-        LaunchAgent.launchctl(["bootout", "\(LaunchAgent.domain)/\(LaunchAgent.label)"])
-        if FileManager.default.fileExists(atPath: LaunchAgent.plist.path) {
-            try FileManager.default.removeItem(at: LaunchAgent.plist)
+        try LaunchAgent.unload(label: LaunchAgent.label, at: LaunchAgent.plist)
+        try LaunchAgent.unload(label: BackupAgent.label, at: BackupAgent.plist)
+        print("Engine stopped and LaunchAgents removed. Data stays in \(Paths.base.path).")
+    }
+}
+
+/// The daily copy of the database: `katus backup`, run by a LaunchAgent of its own at the configured
+/// hour. launchd runs a time it missed while the Mac slept as soon as it wakes.
+enum BackupAgent {
+    static let label = "dev.katus.backup"
+    static var plist: URL { Paths.home.appending(path: "Library/LaunchAgents/\(label).plist") }
+
+    /// Returns what it set up, for the install summary.
+    static func install(binary: URL, settings: Config.Backup) throws -> String {
+        guard !settings.folder.isEmpty else {
+            try LaunchAgent.unload(label: label, at: plist)
+            return "Daily backups are off (backup.folder is empty)."
         }
-        print("Engine stopped and LaunchAgent removed. Data stays in \(Paths.base.path).")
+        let hour = min(23, max(0, settings.hour))
+        let log = Paths.logs.appending(path: "backup.log").path
+        try LaunchAgent.load([
+            "Label": label,
+            "ProgramArguments": [binary.path, "backup"],
+            "StartCalendarInterval": ["Hour": hour, "Minute": 0],
+            "StandardOutPath": log,
+            "StandardErrorPath": log,
+        ], label: label, at: plist)
+        return "Daily backup at \(hour):00 to \(Paths.expand(settings.folder)), keeping \(max(1, settings.keep)) days."
+    }
+}
+
+struct BackupCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "backup",
+        abstract: "Copy the database to the backup folder now (a LaunchAgent does it every day)."
+    )
+
+    func run() throws {
+        let config = try Config.load()
+        guard !config.backup.folder.isEmpty else { throw KatusError("backups are off: backup.folder is empty in config.json") }
+        let backups = Backups(config.backup)
+        do {
+            let copy = try backups.run()
+            Log.info("copied the database to \(copy.path); \(try backups.copies().count) kept")
+        } catch {
+            Log.error("backup failed: \(error.localizedDescription)")
+            throw ExitCode.failure
+        }
     }
 }

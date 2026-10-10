@@ -46,6 +46,8 @@ struct TimelineRow: View {
                 RailRow(rail: item.rail) {
                     Label("Opened a terminal: \(event.text ?? "")", systemImage: "terminal").font(.callout).foregroundStyle(.secondary)
                 }
+            case .compact:
+                CompactRow(event: event)
             case .session, .usage, .text, .capsule, .proposal, .run, .progress:
                 EmptyView()
             }

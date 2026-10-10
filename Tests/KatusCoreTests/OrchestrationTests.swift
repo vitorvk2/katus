@@ -132,3 +132,35 @@ import Testing
         #expect(!ClaudeChannel.isEcho(result))
     }
 }
+
+@Suite struct CompactionTests {
+    @Test func anEarlierCompactionStandsInForWhatCameBefore() {
+        let events = [
+            Event(jobID: "j", kind: .input, text: "old request"),
+            Event(jobID: "j", kind: .reply, destination: .claude, text: "old answer"),
+            Event(jobID: "j", kind: .compact, text: "- **Goal:** the summary"),
+            Event(jobID: "j", kind: .input, text: "new request"),
+            Event(jobID: "j", kind: .steer, text: "also this"),
+            Event(jobID: "j", kind: .tool, destination: .claude, text: "Bash", data: .object(["detail": .string("ls")])),
+            Event(jobID: "j", kind: .reply, destination: .claude, text: "new answer"),
+        ]
+        let text = Compaction.transcript(events, limit: 100_000)
+        #expect(!text.contains("old request"))
+        #expect(text.hasPrefix("Summary of the conversation before this point:\n- **Goal:** the summary"))
+        #expect(text.contains("User: new request") && text.contains("User, while the agent worked: also this"))
+        #expect(text.contains("[Bash: ls]") && text.contains("Assistant (claude): new answer"))
+        #expect(Compaction.instructions(focus: "aluguel").hasSuffix("Pay special attention to: aluguel"))
+    }
+
+    @Test func turnsStartAfterTheLastCompaction() throws {
+        let store = try Store(path: FileManager.default.temporaryDirectory.appending(path: "katus-c-\(UUID().uuidString).sqlite"))
+        try store.save(Job(id: "jc", title: "t", isPrivate: false, cwd: nil))
+        for (kind, text) in [(EventKind.input, "a"), (.reply, "b"), (.compact, "summary"), (.input, "c"), (.reply, "d")] {
+            try store.insert(Event(jobID: "jc", kind: kind, text: text))
+        }
+        #expect(try store.turns(of: "jc").map(\.input) == ["c"])
+        try store.saveSession(jobID: "jc", destination: .claude, session: "s1")
+        try store.deleteSessions(jobID: "jc")
+        #expect(try store.session(jobID: "jc", destination: .claude) == nil)
+    }
+}

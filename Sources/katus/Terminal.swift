@@ -132,6 +132,9 @@ struct LiveRenderer {
             guard let state = event.data?["state"]?.string else { return }
             breakLine()
             Terminal.err(Terminal.dim("  · terminal \(state): \(event.text ?? "")") + "\n")
+        case .compact:
+            breakLine()
+            Terminal.err(Terminal.dim("  conversation compacted; the next turn starts from its summary") + "\n")
         case .input, .session, .usage, .status, .capsule, .run, .progress:
             break
         }

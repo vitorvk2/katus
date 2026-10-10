@@ -11,7 +11,7 @@ struct Katus: AsyncParsableCommand {
         subcommands: [
             Ask.self, Jobs.self, Show.self, Cancel.self, Status.self, Decisions.self, Correct.self,
             Approve.self, Deny.self, Answer.self, Tell.self, Rules.self, GuardCommand.self, Changes.self, Merge.self, PullRequest.self, Discard.self,
-            Memory.self, MCP.self, Daemon.self, Install.self, Uninstall.self,
+            Memory.self, MCP.self, Daemon.self, Install.self, Uninstall.self, BackupCommand.self, Compact.self,
         ],
         defaultSubcommand: Ask.self
     )
@@ -205,6 +205,9 @@ struct Show: AsyncParsableCommand {
                 print("\(time)   > \(clip(event.text ?? ""))")
             case .terminal:
                 if let state = event.data?["state"]?.string { print("\(time)   · terminal \(state): \(event.text ?? "")") }
+            case .compact:
+                print("\(time)   ── compacted: the next turn starts from this summary ──")
+                print(event.text ?? "")
             case .usage, .session, .text, .status, .capsule, .run, .progress:
                 continue
             }

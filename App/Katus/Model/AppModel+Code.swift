@@ -77,6 +77,14 @@ extension AppModel {
         }
     }
 
+    /// Folds the job's conversation into a summary its next turn starts from (`/compact`).
+    func compact(_ jobID: String, focus: String?) async throws {
+        var request = Request(op: .compact)
+        request.jobID = jobID
+        request.text = focus
+        _ = try await call(request)
+    }
+
     /// A message for an agent at work: the job's own agent, or one the conductor delegated to.
     func message(_ text: String, jobID: String, run: String?, delegated: Bool) async throws {
         var request = Request(op: delegated ? .messageDelegation : .steer)

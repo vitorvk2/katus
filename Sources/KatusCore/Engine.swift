@@ -493,7 +493,11 @@ public actor Engine {
         var system = config.profile
         var history: [ChatMessage] = []
         if spec.continuing && session == nil && !spec.delegated {
-            // Another agent had this job: hand over the capsule (and recent turns for chat models).
+            // Another agent had this job, or it was compacted: hand over the summary and the capsule
+            // (and recent turns for chat models).
+            if let summary = (try? store.lastEvent(of: jobID, kind: .compact))??.text {
+                system += "\n\nSummary of this job's conversation so far (it was compacted):\n" + summary
+            }
             if let capsule = job.capsule { system += "\n\nContext of this job so far:\n" + capsule }
             if !destination.isCLI {
                 for turn in ((try? store.turns(of: jobID)) ?? []).suffix(3) {
@@ -1065,6 +1069,54 @@ public actor Engine {
         let context = GuardContext(request: request, folder: folder, workdir: FolderPolicy.normalize(folder), policy: policy)
         let call = ToolCall(tool: "shell", detail: command, input: .object(["command": .string(command)]))
         return await toolGuard.review(call, context: context, preferred: agentSettings.activeGatekeeper, gemmaAllowed: localModelsOn)
+    }
+
+    // MARK: Compaction
+
+    /// Folds the job's conversation into a summary (`/compact`): the agents' own sessions are dropped
+    /// and the next turn starts a fresh one from the summary. `focus` says what to keep closest.
+    public func compact(_ jobID: String, focus: String?) async throws -> String {
+        guard runs[jobID] == nil else { throw KatusError("The job is running. Wait for it to finish, or stop it first.") }
+        guard let job = try store.job(jobID) else { throw KatusError("job \(jobID) not found") }
+        let events = try store.events(of: jobID)
+        guard events.contains(where: { $0.kind == .reply }) else { throw KatusError("There is nothing to compact yet.") }
+        let work = Task { try await self.summarize(job, events: events, focus: focus) }
+        // Held as the job's run while it works, so a new turn waits for it and stopping the job stops it.
+        runs[jobID] = Task {
+            await withTaskCancellationHandler { _ = try? await work.value } onCancel: { work.cancel() }
+        }
+        defer { runs[jobID] = nil }
+        let summary = try await work.value
+        try store.deleteSessions(jobID: jobID)
+        var data: [String: JSONValue] = ["events": .number(Double(events.count))]
+        if let focus, !focus.isEmpty { data["focus"] = .string(focus) }
+        await record(Event(jobID: jobID, kind: .compact, text: summary, data: .object(data)))
+        update(jobID) { _ in }
+        return summary
+    }
+
+    /// Claude (Sonnet) reads the conversation; a private job stays on this Mac, with less of it.
+    private func summarize(_ job: Job, events: [Event], focus: String?) async throws -> String {
+        let destination: Destination = job.isPrivate ? .heavy : .claude
+        guard available.contains(destination), let agent = agent(for: destination) else {
+            throw KatusError(job.isPrivate ? "Compacting a private job needs a model on this Mac."
+                                           : "Compacting needs Claude turned on in Settings.")
+        }
+        let limit = job.isPrivate ? (localModelsOn ? 60_000 : 14_000) : Compaction.limit
+        let lifetime = AgentLifetime()
+        let request = AgentRequest(
+            prompt: Compaction.instructions(focus: focus) + "\n\n<conversation>\n"
+                + Compaction.transcript(events, limit: limit) + "\n</conversation>",
+            cwd: try workingDirectory(job), model: job.isPrivate ? nil : "sonnet", noTools: true, lifetime: lifetime)
+        return try await gated(destination, delegated: false, lifetime: lifetime) {
+            var summary = ""
+            for try await event in agent.run(request) {
+                if case .done(let reply, _) = event { summary = reply }
+            }
+            let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw KatusError("The summary came back empty.") }
+            return trimmed
+        }
     }
 
     // MARK: Projects

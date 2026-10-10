@@ -40,6 +40,8 @@ public enum Operation: String, Codable, Sendable {
     case deleteProject
     /// Puts the job in `projectID`, or takes it out of its project when there is none.
     case moveJob
+    /// Folds the job's conversation into a summary; `text` says what to focus on.
+    case compact
     /// The rules in force for `path`, as the guard sees them.
     case folderPolicy
     /// What the guard would do with a command (`text`) run in `path`, without running it.

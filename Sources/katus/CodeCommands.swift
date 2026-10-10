@@ -97,6 +97,25 @@ struct Tell: AsyncParsableCommand {
     }
 }
 
+struct Compact: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Fold a job's conversation into a summary; its next turn starts fresh from it (like /compact).")
+
+    @Argument(help: "Job id or unique prefix.")
+    var id: String
+
+    @Argument(parsing: .remaining, help: "What the summary should pay special attention to.")
+    var focus: [String] = []
+
+    func run() async throws {
+        var request = Request(op: .compact)
+        request.jobID = id
+        request.text = focus.isEmpty ? nil : focus.joined(separator: " ")
+        Terminal.err(Terminal.dim("compacting…") + "\n")
+        print(try await EngineClient().call(request).text ?? "")
+    }
+}
+
 struct Rules: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Show or set what agents may do in a folder without asking.",

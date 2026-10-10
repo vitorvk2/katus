@@ -235,6 +235,10 @@ public final class Store: Sendable {
         var pending: String?
         for e in try events(of: jobID) {
             switch e.kind {
+            case .compact:
+                // What came before a compaction lives on in its summary.
+                turns = []
+                pending = nil
             case .input: pending = e.text
             case .reply where e.data?["delegated"]?.bool != true:
                 if let input = pending {
@@ -251,6 +255,11 @@ public final class Store: Sendable {
 
     public func saveSession(jobID: String, destination: Destination, session: String) throws {
         try db.write { try AgentSession(jobID: jobID, destination: destination, session: session, updatedAt: .now).save($0) }
+    }
+
+    /// Forgets the agents' own sessions of a job, so the next turn starts a fresh one.
+    public func deleteSessions(jobID: String) throws {
+        try db.write { db in _ = try AgentSession.filter(Column("jobID") == jobID).deleteAll(db) }
     }
 
     public func session(jobID: String, destination: Destination) throws -> String? {

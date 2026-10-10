@@ -31,6 +31,9 @@ struct TimelineItem: Identifiable {
             case .decision:
                 rail = event.destination
                 items.append(TimelineItem(event: event, rail: rail, index: index))
+            case .compact:
+                rail = nil
+                items.append(TimelineItem(event: event, rail: nil, index: index))
             case .tool, .warning, .error, .changes, .guarded, .steer:
                 items.append(TimelineItem(event: event, rail: event.destination ?? rail, index: index))
             case .approval:
@@ -54,5 +57,34 @@ struct TimelineItem: Identifiable {
             }
         }
         return items
+    }
+}
+
+extension TimelineItem {
+    /// How much of a long timeline is drawn at a time, in characters of text (each row counts for some
+    /// too): every row of a conversation with hundreds of replies is drawn and measured before the
+    /// window can show anything, which held it for seconds.
+    static let chunkBudget = 24_000
+
+    /// Where the drawn part starts when `chunks` chunks are shown, counting from the end. A chunk starts
+    /// at a request when one is near, so a turn is not cut in half.
+    /// The first chunk ends at the latest compaction: what came before it is in its summary.
+    static func windowStart(_ items: [TimelineItem], chunks: Int) -> Int {
+        let compacted = items.lastIndex { $0.event.kind == .compact }
+        var start = items.count
+        for chunk in 0..<max(1, chunks) {
+            var spent = 0
+            while start > 0, spent < chunkBudget {
+                start -= 1
+                spent += 200 + (items[start].event.kind == .reply ? items[start].event.text?.utf8.count ?? 0 : 0)
+            }
+            if start > 0, items[start].event.kind != .input,
+               let request = items[..<start].lastIndex(where: { $0.event.kind == .input }), start - request <= 40 {
+                start = request
+            }
+            if chunk == 0, let compacted, start < compacted { start = compacted }
+            if start == 0 { break }
+        }
+        return start
     }
 }

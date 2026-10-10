@@ -7,6 +7,8 @@ struct JobDetail: View {
     let jobID: String
     @Environment(AppModel.self) private var model
     @State private var showInspector = true
+    /// How many chunks of a long timeline are drawn; "Show earlier" adds one.
+    @State private var chunks = 1
 
     var body: some View {
         let job = model.job(jobID)
@@ -20,7 +22,11 @@ struct JobDetail: View {
                 ScrollView {
                     // A plain stack: following the bottom needs exact heights, which a lazy one only estimates.
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(items) { item in
+                        let start = TimelineItem.windowStart(items, chunks: chunks)
+                        if start > 0 {
+                            EarlierButton(requests: items[..<start].count { $0.event.kind == .input }) { chunks += 1 }
+                        }
+                        ForEach(items[start...]) { item in
                             TimelineRow(item: item)
                         }
                         let rail = items.last { $0.event.kind == .decision }?.rail
@@ -77,6 +83,7 @@ struct JobDetail: View {
                 }
         }
         .task(id: jobID) { await model.loadTimeline(jobID) }
+        .onChange(of: jobID) { chunks = 1 }
     }
 
     private func subtitle(_ job: Job) -> String {
@@ -110,6 +117,29 @@ private struct LiveReplyRow: View {
             RailRow(rail: rail) {
                 StreamingMarkdown(text: live.value)
             }
+        }
+    }
+}
+
+/// Draws more of a long timeline, above what is shown.
+private struct EarlierButton: View {
+    let requests: Int
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: "arrow.up.circle")
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .padding(.bottom, 18)
+    }
+
+    private var title: String {
+        switch requests {
+        case 0: "Show earlier messages"
+        case 1: "Show earlier messages (1 more request)"
+        default: "Show earlier messages (\(requests) more requests)"
         }
     }
 }

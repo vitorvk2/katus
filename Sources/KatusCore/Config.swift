@@ -57,6 +57,16 @@ public struct Config: Codable, Sendable {
         public var proposeMemories: Bool
     }
 
+    /// Daily copies of the database, made by a LaunchAgent that `katus install` sets up.
+    public struct Backup: Codable, Sendable {
+        /// Where the copies go; empty turns the daily copy off.
+        public var folder: String
+        /// How many days of copies are kept.
+        public var keep: Int
+        /// The hour of the day (0 to 23) the copy is made.
+        public var hour: Int
+    }
+
     public var omlx: OMLX
     public var openrouterURL: String
     public var models: Models
@@ -79,6 +89,7 @@ public struct Config: Codable, Sendable {
     public var signingIdentity: String
     public var profile: String
     public var vocabulary: [String]
+    public var backup: Backup
 
     public static let defaults = Config(
         omlx: OMLX(url: "http://127.0.0.1:19595/v1", key: nil),
@@ -111,7 +122,8 @@ public struct Config: Codable, Sendable {
         agentIdleMinutes: 30,
         signingIdentity: "Apple Development",
         profile: "The user is a software developer. Always answer in Brazilian Portuguese, direct and technical.",
-        vocabulary: ["Katus", "Codex", "Claude", "agy", "Gemini", "Notion", "Obsidian", "oMLX"]
+        vocabulary: ["Katus", "Codex", "Claude", "agy", "Gemini", "Notion", "Obsidian", "oMLX"],
+        backup: Backup(folder: "~/Library/Mobile Documents/com~apple~CloudDocs/Katus", keep: 4, hour: 9)
     )
 
     /// Reads the user's file, creating it with the defaults when missing.

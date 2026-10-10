@@ -53,6 +53,7 @@ public final class EngineClient: @unchecked Sendable {
         switch request.op {
         case .waitDelegations: .seconds((request.timeout ?? 600) + 60)
         case .transcribe, .merge, .pullRequest, .discard, .delegate, .memorySearch, .changes: .seconds(300)
+        case .compact: .seconds(900)
         default: .seconds(60)
         }
     }

@@ -45,7 +45,8 @@ public struct ClaudeAgent: Agent {
         if let system = request.system, !system.isEmpty { args += ["--append-system-prompt", system] }
         if let schema = request.jsonSchema { args += ["--json-schema", schema] }
         if request.noTools {
-            args += ["--tools", ""]
+            // No tools and no MCP servers: a run that only writes text needs none of them.
+            args += ["--tools", "", "--strict-mcp-config"]
         } else {
             args += ["--dangerously-skip-permissions"] + extraArguments
             if let tools = request.tools { args += ["--mcp-config", tools.claudeConfig] }

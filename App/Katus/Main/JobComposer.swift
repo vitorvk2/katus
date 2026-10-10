@@ -12,6 +12,7 @@ struct JobComposer: View {
     @State private var voice = VoiceInput()
     @State private var error: String?
     @State private var sending = false
+    @State private var compacting = false
 
     /// One line of text and every control share this height, so a single line sits centered with them.
     static let rowHeight: CGFloat = 26
@@ -20,6 +21,28 @@ struct JobComposer: View {
         VStack(alignment: .leading, spacing: 6) {
             if let message = error ?? voice.error {
                 Text(message).font(.callout).foregroundStyle(.orange)
+            }
+            if compacting {
+                Label {
+                    Text("Compacting the conversation…").foregroundStyle(.secondary)
+                } icon: {
+                    ProgressView().controlSize(.small)
+                }
+                .font(.callout)
+            }
+            ForEach(SlashCommand.matching(text), id: \.command) { suggestion in
+                Button {
+                    text = suggestion.command + " "
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(suggestion.command).font(Typeface.command)
+                        Text(suggestion.summary).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    .font(.callout)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
             }
             HStack(alignment: .bottom, spacing: 10) {
                 MicButton(isRecording: voice.phase == .recording,
@@ -54,6 +77,31 @@ struct JobComposer: View {
         .padding(.top, 8)
     }
 
+    private func run(_ command: SlashCommand) {
+        switch command {
+        case .compact(let focus):
+            guard !isRunning else {
+                error = "Wait for this turn to finish before compacting."
+                return
+            }
+            sending = true
+            compacting = true
+            error = nil
+            Task {
+                defer {
+                    sending = false
+                    compacting = false
+                }
+                do {
+                    try await model.compact(jobID, focus: focus)
+                    text = ""
+                } catch {
+                    self.error = "Could not compact: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
     private var placeholder: String {
         guard isRunning else { return "Continue this job" }
         return "Message \(model.workingAgent(of: jobID)?.displayName ?? "the agent") while it works"
@@ -69,6 +117,7 @@ struct JobComposer: View {
     private func send() {
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty, !sending else { return }
+        if let command = SlashCommand(typed) { return run(command) }
         sending = true
         error = nil
         let steering = isRunning

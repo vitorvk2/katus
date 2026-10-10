@@ -104,6 +104,8 @@ public enum EventKind: String, Codable, Sendable {
     case warning
     /// Live only, never stored: an agent's tool finished.
     case progress
+    /// The conversation was folded into a summary (`/compact`); its text is the summary.
+    case compact
     case error
     case status
     case capsule

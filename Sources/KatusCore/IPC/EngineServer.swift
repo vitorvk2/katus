@@ -266,6 +266,11 @@ public final class EngineServer: @unchecked Sendable {
             try await engine.deleteProject(id)
             try await connection.write(Response(kind: .ok))
 
+        case .compact:
+            var r = Response(kind: .ok)
+            r.text = try await engine.compact(try resolve(request.jobID), focus: request.text)
+            try await connection.write(r)
+
         case .moveJob:
             let id = try resolve(request.jobID)
             var r = Response(kind: .ok)

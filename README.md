@@ -119,6 +119,14 @@ behind and marks those jobs as interrupted. An agent that prints nothing for `ag
 while it waits neither on you nor on its subtasks is taken as stuck: it is stopped and its turn
 fails saying so.
 
+### Compacting
+
+A long conversation can be folded into a summary: type `/compact` in its composer (or
+`/compact <what to focus on>`), or run `katus compact <job>`. Claude writes the summary from the
+conversation (a private job stays on this Mac); the agents' own sessions are dropped and the next
+message starts a fresh one from the summary. The timeline shows where it was compacted and opens
+from there; earlier messages are a click away.
+
 ## Memory
 
 Agents share one long-term memory, reached through the `katus` MCP server that the engine
@@ -185,7 +193,8 @@ swift build -c release
 .build/release/katus install     # copies to ~/.local/bin and starts the LaunchAgent
 ```
 
-`katus uninstall` stops the engine and removes the LaunchAgent. Data stays in
+`katus install` also sets up `dev.katus.backup`, a LaunchAgent that copies the database every day
+(`katus backup` does it at once). `katus uninstall` stops the engine and removes the LaunchAgents. Data stays in
 `~/Library/Application Support/Katus` (SQLite database, `config.json`, per-job folders);
 logs go to `~/Library/Logs/Katus/engine.log`.
 
@@ -212,6 +221,8 @@ Only the keys you change need to stay in the file; it is merged over the default
 | `worktrees` | `~/.katus/worktrees` | where code jobs get their worktrees |
 | `approvalMinutes` | 30 | how long a permission request waits |
 | `agentIdleMinutes` | 30 | a CLI agent silent this long is stopped as stuck; 0 never stops one |
+| `backup.folder` | `~/Library/Mobile Documents/com~apple~CloudDocs/Katus` | daily copy of the database (`katus-YYYY-MM-DD.sqlite`); empty turns it off |
+| `backup.keep`, `backup.hour` | 4, 9 | days of copies kept, and the hour the copy is made |
 
 OpenRouter key: `security add-generic-password -s katus -a openrouter -w <key>` (or `OPENROUTER_API_KEY`).
 
