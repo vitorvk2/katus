@@ -341,6 +341,7 @@ public actor Engine {
         let request = analysis.text
         Task {
             if status == .done {
+                await self.noteQuestion(in: reply, jobID: jobID, destination: handledBy)
                 await self.refreshCapsule(jobID: jobID, request: request, reply: reply, destination: handledBy)
             }
             await self.archive(jobID)
@@ -349,6 +350,15 @@ public actor Engine {
 
     private func wasOrchestrated(_ jobID: String) -> Bool {
         ((try? store.events(of: jobID)) ?? []).contains { $0.kind == .run && $0.data?["role"]?.string == RunRole.conductor.rawValue }
+    }
+
+    /// A reply that ends by asking the user something (skills often do) waits on them like a question:
+    /// the app flags the job and the user can answer from a notification.
+    private func noteQuestion(in reply: String, jobID: String, destination: Destination) async {
+        let tail = String(reply.trimmingCharacters(in: .whitespacesAndNewlines).suffix(700))
+        guard tail.contains("?"), await ReplyQuestion.asksTheUser(tail) else { return }
+        await record(Event(jobID: jobID, kind: .question, destination: destination, text: ReplyQuestion.question(in: tail),
+                           data: .object(["state": .string("reply")])))
     }
 
     /// Makes the job's capsule searchable and lets the local model propose memories.
@@ -828,7 +838,13 @@ public actor Engine {
     func review(_ call: ToolCall, jobID: String, destination: Destination, run: String? = nil) async -> ToolVerdict {
         if trustedJobs.contains(jobID) { return .allowed }
         guard let job = try? store.job(jobID) else { return .allowed }
-        let verdict = await toolGuard.review(call, context: guardContext(job), preferred: agentSettings.activeGatekeeper,
+        var context = guardContext(job)
+        // A delegated agent works for its task, not for the request the conductor got.
+        if let run, let delegation = delegations[run] {
+            context.request = delegation.task
+            if let child = delegationWorktrees[run] { context.workdir = child.directory.path }
+        }
+        let verdict = await toolGuard.review(call, context: context, preferred: agentSettings.activeGatekeeper,
                                              gemmaAllowed: localModelsOn)
         switch verdict.decision {
         case .allow:
@@ -887,8 +903,9 @@ public actor Engine {
     public func askApproval(jobID: String, destination: Destination, tool: String, detail: String,
                             reason: String?, run: String? = nil) async -> ApprovalAnswer {
         if trustedJobs.contains(jobID) { return .allow }
-        var approval = Approval(jobID: jobID, destination: destination, tool: tool, detail: detail, reason: reason)
-        approval.run = run
+        var request = Approval(jobID: jobID, destination: destination, tool: tool, detail: detail, reason: reason)
+        request.run = run
+        let approval = request
         await approvals.open(approval)
         await recordApproval(approval, state: "pending")
         let timer = expire(after: config.approvalMinutes) { await $0.answerApproval(approval.id, with: .expired) }
@@ -922,8 +939,9 @@ public actor Engine {
     /// Puts an agent's questions to the user and waits for the answers; nil when nobody answered.
     public func askUser(jobID: String, destination: Destination, items: [QuestionItem], run: String? = nil) async -> QuestionAnswers? {
         guard !items.isEmpty else { return [:] }
-        var question = UserQuestion(jobID: jobID, destination: destination, items: items)
-        question.run = run
+        var request = UserQuestion(jobID: jobID, destination: destination, items: items)
+        request.run = run
+        let question = request
         await questions.open(question)
         await recordQuestion(question, answers: nil, pending: true)
         let timer = expire(after: config.approvalMinutes) { await $0.answerQuestion(question.id, answers: nil) }
@@ -984,16 +1002,17 @@ public actor Engine {
             return """
             You are working in your own git worktree: \(worktree.path), on branch \(worktree.branch), branched from \
             \(worktree.base ?? "the job's branch") at commit \(worktree.baseCommit.prefix(8)). Other agents work in parallel \
-            in their own copies. Change files only here and commit your work when you finish; the agent that gave you \
-            this task merges your branch. Do not push.
+            in their own copies. Change files only here and commit your work when you finish, with no Co-Authored-By \
+            or other AI attribution in the message; the agent that gave you this task merges your branch. Do not push.
             """
         }
         return """
         You are working in a git worktree made for this job: \(worktree.path), on branch \(worktree.branch), \
         created from \(worktree.base ?? "a detached HEAD") at commit \(worktree.baseCommit.prefix(8)). The user's own checkout \
         is \(worktree.repo); changes they have not committed there are not in this worktree, so read them there when the \
-        task needs them. Change files only in this worktree. Do not push, merge or switch branches: the user reviews \
-        the changes in Katus and merges them or opens a pull request from there.
+        task needs them. Change files only in this worktree. Commit messages carry no Co-Authored-By or other AI \
+        attribution. Do not push, merge or switch branches: the user reviews the changes in Katus and merges them or \
+        opens a pull request from there.
         """
     }
 

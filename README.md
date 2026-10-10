@@ -19,8 +19,12 @@ The repository has two parts that talk over a Unix socket:
    - Inputs above `routing.gatekeeperTokenLimit` (4000 tokens) skip the gatekeeper and go to the conductor.
 2. **Gatekeeper**: Gemma 4 E2B on oMLX, always loaded, returns `{destination, confidence, sensitive, title}`
    in about a second. Low confidence goes to the conductor; personal data never goes to OpenRouter.
-3. **Conductor**: Claude reads the whole request with tools disabled and either keeps it
-   (resuming the same session, so the input is already in context) or writes a brief for another agent.
+3. **Conductor**: Claude leads requests that are long or mix several kinds of work. With the katus
+   tools it delegates subtasks to other agents in parallel (`delegate`, `wait_for`, `message_agent`,
+   `stop_agent`), picking the agent and the effort (haiku, sonnet or opus for Claude; reasoning effort
+   for Codex) or leaving the choice to the gatekeeper. It also runs long commands in terminals it can
+   read (`open_terminal`, `read_terminal`, `write_terminal`). Code agents get their own worktree
+   branched from the job's, and the conductor merges their branches.
 
 Rate limits fall back automatically: Claude → Claude via `agy`, Codex → Claude, agy → Claude, OpenRouter → local.
 
@@ -69,16 +73,39 @@ A worktree the agents left untouched is removed when the turn ends. The app does
 the job's inspector (Review Changes…). Turn worktrees off in Settings > Agents to let agents work
 in the checkout itself.
 
-Anything an agent may not do on its own waits for you instead of failing:
+### Permissions: agents work freely, the guard asks what matters
 
-- **Claude** sends its permission requests to a tool served by `katus mcp` (`--permission-prompt-tool`).
-  Your own Claude settings still decide what needs asking.
-- **Codex** runs through `codex app-server` with sandbox `workspace-write` and approval policy
-  `on-request`: it asks before going past the sandbox (other folders, the network when blocked).
+Agents skip their own permission prompts (Claude with `--dangerously-skip-permissions`, Codex
+without a sandbox and with the `untrusted` policy, so every command comes to Katus first). Each
+call that changes something goes through the **guard**:
 
-Requests show up in the job, on the Desk, in the quick panel and as a notification with Allow and
-Deny. From the terminal: `katus approve` lists them, `katus approve <id>` (or `--all` for the rest
-of the job) and `katus deny <id>` answer. Unanswered requests are denied after `approvalMinutes`.
+1. Reading, editing inside the job's folder, builds, tests and local git pass at once.
+2. Pushes, deploys and infrastructure, other machines, `sudo`, sending data over the network and
+   changes outside the folder always go to you.
+3. The rest is judged by the on-device model (Apple Intelligence or Gemma, as for the gatekeeper)
+   against what you asked, the project's `CLAUDE.md` and `AGENTS.md`, and the folder's rules. It can
+   only let a call through or ask; refusing is always your call.
+
+**Folder rules** belong to a folder and everything below it, and the closest folder wins: a trust
+level (free, normal, careful) and rules in plain words ("never push to main"). Set them in the
+job's inspector or from the terminal:
+
+```sh
+katus rules ~/work/client --level careful --notes "Emails to clients need my approval"
+katus rules                                 # what is in force here
+katus guard "git push origin main"          # what the guard would do, without running it
+```
+
+Requests show up in the job, on its Desk, in the quick panel and as a notification with Allow and
+Deny; `katus approve <id>` (or `--all` for the rest of the job) and `katus deny <id>` answer them.
+
+### Questions
+
+Claude's AskUserQuestion (which skills use) and Codex's user input requests reach you as a card
+with the options, and as a notification with them as buttons plus a reply field. A reply that
+ends by asking you something flags the job as waiting and can be answered from the notification
+too. From the terminal: `katus answer <id> "..."`. `katus tell <id> "..."` sends a message to the
+agent while it works.
 
 ## Memory
 
@@ -118,9 +145,10 @@ katus memory forget 3
   changes), an inspector with the capsule, the worktree and its changes, agent sessions (take one over
   in Terminal) and usage, the Memory tab (search, proposals to review, agent knowledge), and a routing
   log where any decision can be corrected in one click.
-- **Desk**: every agent at work, one lane per job and one card per agent, connected in the order
-  the orchestration handed the work along (conductor, then the agent it chose). Cards show the model,
-  the time, the latest steps, what the agent is saying and any request waiting for you.
+- **Desk**: any job can be shown as a grid instead of a timeline, and jobs the conductor leads open
+  that way. Each agent gets a tile with its transcript in a terminal, its model, effort and time,
+  the requests waiting for you, and a line to message it while it works. Terminals of the job sit
+  next to them, live (SwiftTerm); finished sessions can be taken over by hand in a terminal tile.
 - **Elsewhere**: menu bar item, Services menu ("Send to Katus"), `katus://ask?text=...&send=1`,
   and an "Ask Katus" shortcut for Shortcuts and Siri.
 
@@ -165,8 +193,8 @@ Only the keys you change need to stay in the file; it is merged over the default
 | `memory.vault` | Notes in iCloud, writable `memoria/` | your Obsidian vault |
 | `memory.proposeMemories` | true | let the local model suggest memories |
 | `routing.minConfidence` | 0.55 | below this the conductor decides |
-| `claude.arguments` | `--permission-mode acceptEdits` | extra CLI flags |
-| `codex.arguments` | `--sandbox workspace-write` | also `-a <policy>` and `-c key=value` |
+| `claude.arguments` | (none) | extra CLI flags; permission flags are ignored |
+| `codex.arguments` | (none) | `-s`, `-a` and `-c key=value` override the guard's defaults |
 | `agy.arguments` | `--sandbox --dangerously-skip-permissions` | |
 | `maxConcurrentAgents` | 3 | CLI agents running at once |
 | `worktrees` | `~/.katus/worktrees` | where code jobs get their worktrees |

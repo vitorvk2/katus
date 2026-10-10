@@ -59,6 +59,10 @@ struct Inspector: View {
                 }
             }
 
+            if let folder = job?.cwd {
+                FolderRulesSection(folder: folder)
+            }
+
             let sessions = sessionsByAgent(events)
             if !sessions.isEmpty {
                 Section("Agents in this job") {

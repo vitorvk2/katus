@@ -25,7 +25,6 @@ struct MenuBarContent: View {
             ForEach(model.runningJobs.filter { !waiting.contains($0.id) }) { job in
                 Button(job.title) { show(.job(job.id)) }
             }
-            Button("Open the Desk") { show(.desk) }
         }
 
         Divider()

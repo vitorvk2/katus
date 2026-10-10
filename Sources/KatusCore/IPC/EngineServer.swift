@@ -62,6 +62,7 @@ public final class EngineServer: @unchecked Sendable {
 
         case .cancel:
             let id = try resolve(request.jobID)
+            Log.info("job \(id) stopped at a client's request")
             guard await engine.cancel(id) else { throw KatusError("job \(id) is not running") }
             try connection.send(Response(kind: .ok))
 

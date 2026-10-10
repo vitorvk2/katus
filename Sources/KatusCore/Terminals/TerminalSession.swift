@@ -62,6 +62,9 @@ final class TerminalSession: @unchecked Sendable {
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
         let variables = env.map { "\($0.key)=\($0.value)" }
+        // SwiftTerm forks without closing the engine's descriptors (database, pipes, sockets),
+        // so they are all marked to close when the shell starts.
+        for fd in 3..<min(getdtablesize(), 4096) { UnixSocket.closeOnExec(fd) }
         process.startProcess(executable: "/bin/zsh", args: ["-l", "-c", info.command], environment: variables,
                              currentDirectory: info.cwd)
         let pid = process.shellPid

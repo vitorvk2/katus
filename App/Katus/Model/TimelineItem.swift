@@ -31,7 +31,7 @@ struct TimelineItem: Identifiable {
             case .decision:
                 rail = event.destination
                 items.append(TimelineItem(event: event, rail: rail, index: index))
-            case .tool, .reply, .warning, .error, .changes:
+            case .tool, .warning, .error, .changes, .guarded, .steer:
                 items.append(TimelineItem(event: event, rail: event.destination ?? rail, index: index))
             case .approval:
                 guard event.data?["state"]?.string == "pending" else { continue }
@@ -41,6 +41,14 @@ struct TimelineItem: Identifiable {
                 if JobStatus(rawValue: event.text ?? "") == .cancelled {
                     items.append(TimelineItem(event: event, rail: rail, index: index))
                 }
+            case .reply:
+                items.append(TimelineItem(event: event, rail: event.destination ?? rail, index: index))
+            case .question:
+                guard event.data?["state"]?.string == "pending" else { continue }
+                items.append(TimelineItem(event: event, rail: event.destination ?? rail, index: index))
+            case .terminal:
+                guard event.data?["state"]?.string == "opened" else { continue }
+                items.append(TimelineItem(event: event, rail: rail, index: index))
             case .session, .usage, .text, .capsule, .proposal, .run:
                 continue
             }

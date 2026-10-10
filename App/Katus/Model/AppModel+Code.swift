@@ -53,3 +53,126 @@ extension AppModel {
         await refresh()
     }
 }
+
+/// Questions, messages to agents at work, terminals and folder rules.
+extension AppModel {
+    func answer(question id: String, answers: QuestionAnswers) {
+        Task {
+            var request = Request(op: .answerQuestion)
+            request.questionID = id
+            request.answers = answers
+            do {
+                _ = try await call(request)
+            } catch {
+                actionError = "Could not send the answer: \(error.localizedDescription)"
+                await refresh()
+            }
+        }
+    }
+
+    /// A message for an agent at work: the job's own agent, or one the conductor delegated to.
+    func message(_ text: String, jobID: String, run: String?, delegated: Bool) async throws {
+        var request = Request(op: delegated ? .messageDelegation : .steer)
+        request.jobID = jobID
+        request.runID = run
+        request.text = text
+        _ = try await call(request)
+    }
+
+    func stop(delegation run: String) {
+        Task {
+            var request = Request(op: .stopDelegation)
+            request.runID = run
+            _ = try? await call(request)
+        }
+    }
+
+    func loadTerminals(_ jobID: String) async {
+        var request = Request(op: .terminals)
+        request.jobID = jobID
+        if let list = try? await call(request).terminals { setTerminals(list, for: jobID) }
+    }
+
+    /// Continues an agent's session by hand in a terminal of the job.
+    func takeOver(jobID: String, run: String?) {
+        Task {
+            var request = Request(op: .takeOver)
+            request.jobID = jobID
+            request.runID = run
+            do {
+                _ = try await call(request)
+                await loadTerminals(jobID)
+                deskJobs[jobID] = true
+            } catch {
+                actionError = "Could not open the session: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// A login shell in the job's folder.
+    func openShell(jobID: String) {
+        Task {
+            var request = Request(op: .openTerminal)
+            request.jobID = jobID
+            request.text = "exec zsh -l"
+            request.title = "Shell"
+            do {
+                _ = try await call(request)
+                await loadTerminals(jobID)
+            } catch {
+                actionError = "Could not open a terminal: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func stop(terminal id: String) {
+        Task {
+            var request = Request(op: .closeTerminal)
+            request.terminalID = id
+            _ = try? await call(request)
+        }
+    }
+
+    func send(_ bytes: [UInt8], toTerminal id: String) async {
+        var request = Request(op: .terminalInput)
+        request.terminalID = id
+        request.bytes = Data(bytes).base64EncodedString()
+        _ = try? await call(request)
+    }
+
+    func resize(terminal id: String, cols: Int, rows: Int) {
+        Task {
+            var request = Request(op: .terminalResize)
+            request.terminalID = id
+            request.cols = cols
+            request.rows = rows
+            _ = try? await call(request)
+        }
+    }
+
+    /// What the terminal printed so far, and the number of its last chunk.
+    func replay(terminal id: String) async -> ([UInt8], Int)? {
+        var request = Request(op: .terminalReplay)
+        request.terminalID = id
+        guard let response = try? await call(request), let bytes = response.bytes.flatMap({ Data(base64Encoded: $0) }) else {
+            return nil
+        }
+        return ([UInt8](bytes), response.sequence ?? 0)
+    }
+
+    func folderRules() async throws -> [FolderRule] {
+        try await call(Request(op: .folderRules)).rules ?? []
+    }
+
+    func policy(for folder: String) async throws -> FolderPolicyInfo? {
+        var request = Request(op: .folderPolicy)
+        request.path = folder
+        return try await call(request).policy
+    }
+
+    func save(_ rule: FolderRule) async throws {
+        var request = Request(op: .saveFolderRule)
+        request.rule = rule
+        _ = try await call(request)
+    }
+}

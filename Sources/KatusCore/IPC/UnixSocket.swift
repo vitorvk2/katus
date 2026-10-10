@@ -20,11 +20,18 @@ enum UnixSocket {
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
     }
 
+    /// Children (terminals in particular) must not inherit the engine's sockets: one holding the
+    /// listener would keep the socket answering after the engine is gone.
+    static func closeOnExec(_ fd: Int32) {
+        _ = fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC)
+    }
+
     /// Binds and listens; the socket file is readable by the current user only.
     static func listen(at path: String) throws -> Int32 {
         unlink(path)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw KatusError("socket() failed: \(String(cString: strerror(errno)))") }
+        closeOnExec(fd)
         var addr = try address(path)
         let bound = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
@@ -46,6 +53,7 @@ enum UnixSocket {
             let fd = Darwin.accept(listener, nil, nil)
             if fd >= 0 {
                 noSigpipe(fd)
+                closeOnExec(fd)
                 return fd
             }
             if errno != EINTR { return nil }
@@ -55,6 +63,7 @@ enum UnixSocket {
     static func connect(to path: String) throws -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw KatusError("socket() failed") }
+        closeOnExec(fd)
         var addr = try address(path)
         let ok = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }

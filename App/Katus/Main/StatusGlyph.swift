@@ -11,6 +11,8 @@ struct StatusGlyph: View {
             switch job.status {
             case .running where waiting:
                 Image(systemName: "hand.raised.fill").foregroundStyle(.orange).font(.caption)
+            case .done where waiting:
+                Image(systemName: "questionmark.bubble.fill").foregroundStyle(.orange).font(.caption)
             case .running:
                 ProgressView().controlSize(.mini)
             case .done:

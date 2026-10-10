@@ -6,7 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var panel = QuickPanelController(model: model)
     private var hotKey: HotKey?
     private let services = ServiceProvider()
-    private let notifier = ApprovalNotifier()
+    private let notifier = AgentNotifier()
 
     var openSettingsWindow: (() -> Void)?
 
@@ -25,10 +25,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startNotifications()
     }
 
-    /// Agents that need an answer while Katus is in the background ask through a notification.
+    /// Agents that need the user while Katus is in the background reach them through a notification.
     private func startNotifications() {
         notifier.start()
-        notifier.onAnswer = { [weak self] id, answer in self?.model.answer(id, answer) }
+        notifier.onApproval = { [weak self] id, answer in self?.model.answer(id, answer) }
+        notifier.onAnswer = { [weak self] id, answers in self?.model.answer(question: id, answers: answers) }
         notifier.onOpen = { [weak self] jobID in
             guard let self else { return }
             model.selection = .job(jobID)
@@ -40,6 +41,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             notifier.post(approval, jobTitle: model.job(approval.jobID)?.title)
         }
         model.onApprovalClosed = { [weak self] id in self?.notifier.withdraw(id) }
+        model.onQuestion = { [weak self] question in
+            guard let self, !NSApp.isActive else { return }
+            notifier.post(question, jobTitle: model.job(question.jobID)?.title)
+        }
+        model.onQuestionClosed = { [weak self] id in self?.notifier.withdraw(id) }
+        model.onReplyQuestion = { [weak self] event in
+            guard let self, !NSApp.isActive else { return }
+            notifier.postReply(jobID: event.jobID, destination: event.destination, question: event.text ?? "",
+                               jobTitle: model.job(event.jobID)?.title)
+        }
+        notifier.onContinue = { [weak self] jobID, text in
+            guard let self else { return }
+            Task { try? await self.model.submit(text, continuing: jobID) }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -57,7 +72,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if url.host() == "snapshot", let folder = items.first(where: { $0.name == "dir" })?.value {
                 if let job = items.first(where: { $0.name == "job" })?.value {
                     model.selection = switch job {
-                    case "desk": .desk
                     case "routing": .routing
                     case "memory": .memory
                     case "new": .newJob
@@ -66,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     openMainWindow?()
                 }
                 if let job = items.first(where: { $0.name == "review" })?.value { model.review = ChangesReview(jobID: job) }
+                if let job = items.first(where: { $0.name == "desk" })?.value { model.deskJobs[job] = true }
                 if items.contains(where: { $0.name == "panel" }) { panel.revealForSnapshot() }
                 if items.contains(where: { $0.name == "settings" }) {
                     openSettingsWindow?()

@@ -33,6 +33,7 @@ struct PanelJobView: View {
             }
 
             ForEach(model.approvals(of: jobID)) { ApprovalCard(approval: $0, compact: true) }
+            ForEach(model.questions(of: jobID)) { QuestionCard(question: $0, compact: true) }
 
             if !text.isEmpty {
                 ScrollView {

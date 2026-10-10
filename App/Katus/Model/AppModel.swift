@@ -27,10 +27,23 @@ final class AppModel {
     private(set) var approvals: [Approval] = []
     /// What each code job changed in its worktree, loaded when the job is shown.
     private(set) var changes: [String: Changes] = [:]
+    /// Questions agents are waiting on, oldest first.
+    private(set) var questions: [UserQuestion] = []
+    /// Jobs whose last reply asks the user something, with that question.
+    private(set) var replyQuestions: [String: Event] = [:]
+    /// Terminals of each job, from their open and exit events.
+    private(set) var terminals: [String: [TerminalInfo]] = [:]
+    /// What each agent run printed, as terminal text (ANSI), for the Desk's tiles.
+    private(set) var transcripts: [String: String] = [:]
+    /// Jobs shown as a Desk instead of a timeline, by the user's choice.
+    var deskJobs: [String: Bool] = [:]
     /// Called for each new permission request, so it can be announced outside the app.
     var onApproval: ((Approval) -> Void)?
     /// Called when a request is answered or expires, so its announcement can be withdrawn.
     var onApprovalClosed: ((String) -> Void)?
+    var onQuestion: ((UserQuestion) -> Void)?
+    var onReplyQuestion: ((Event) -> Void)?
+    var onQuestionClosed: ((String) -> Void)?
     var selection: SidebarItem?
     /// The job whose worktree changes are being reviewed, shown as a sheet.
     var review: ChangesReview?
@@ -42,6 +55,10 @@ final class AppModel {
     private let link = EngineLink()
     private var started = false
     private var refreshScheduled = false
+    /// Runs the conductor delegated; their text belongs to their tile, not to the job's reply.
+    private var delegatedRuns: Set<String> = []
+    /// Runs whose reply already streamed into their transcript.
+    private var streamedRuns: Set<String> = []
 
     func start() {
         guard !started else { return }
@@ -64,12 +81,29 @@ final class AppModel {
     }
 
     private func apply(_ event: Event) {
+        let run = event.data?["run"]?.string
         switch event.kind {
         case .text:
-            liveText[event.jobID, default: ""] += event.text ?? ""
+            if let run {
+                transcripts[run, default: ""] += RunTranscript.terminalText(event.text ?? "")
+                streamedRuns.insert(run)
+            }
+            if run.map({ !delegatedRuns.contains($0) }) ?? true { liveText[event.jobID, default: ""] += event.text ?? "" }
             return
+        case .terminal:
+            applyTerminal(event)
+            if event.data?["output"] != nil { return }
+        case .run:
+            if event.data?["role"]?.string == RunRole.delegate.rawValue, let run { delegatedRuns.insert(run) }
+        case .question where event.data?["state"]?.string == "reply":
+            replyQuestions[event.jobID] = event
+            onReplyQuestion?(event)
+        case .question:
+            applyQuestion(event)
+        case .input:
+            replyQuestions[event.jobID] = nil
         case .reply:
-            liveText[event.jobID] = nil
+            if run.map({ !delegatedRuns.contains($0) }) ?? true { liveText[event.jobID] = nil }
         case .status:
             if JobStatus(rawValue: event.text ?? "")?.isFinal == true { liveText[event.jobID] = nil }
         case .approval:
@@ -83,6 +117,9 @@ final class AppModel {
         if let id = event.id, events.contains(where: { $0.id == id }) { return }
         events.append(event)
         timelines[event.jobID] = events
+        if let run, let line = RunTranscript.line(for: event, streamed: streamedRuns.contains(run)) {
+            transcripts[run, default: ""] += line
+        }
         if [.status, .decision, .capsule, .proposal, .changes].contains(event.kind) { scheduleRefresh() }
     }
 
@@ -95,6 +132,30 @@ final class AppModel {
             approvals.removeAll { $0.id == id }
             onApprovalClosed?(id)
         }
+    }
+
+    private func applyQuestion(_ event: Event) {
+        if let question = UserQuestion(event: event) {
+            guard !questions.contains(where: { $0.id == question.id }) else { return }
+            questions.append(question)
+            onQuestion?(question)
+        } else if let id = event.data?["question"]?.string {
+            questions.removeAll { $0.id == id }
+            onQuestionClosed?(id)
+        }
+    }
+
+    private func applyTerminal(_ event: Event) {
+        guard let id = event.data?["terminal"]?.string else { return }
+        if let output = event.data?["output"]?.string, let bytes = Data(base64Encoded: output) {
+            TerminalStreams.shared.deliver(id, sequence: event.data?["seq"]?.int ?? 0, bytes: [UInt8](bytes))
+            return
+        }
+        guard let raw = event.data?["info"]?.compactText,
+              let info = try? JSONDecoder().decode(TerminalInfo.self, from: Data(raw.utf8)) else { return }
+        var list = terminals[event.jobID, default: []]
+        if let index = list.firstIndex(where: { $0.id == id }) { list[index] = info } else { list.append(info) }
+        terminals[event.jobID] = list
     }
 
     /// Bursts of events (a decision, then a status) cause a single refresh.
@@ -121,6 +182,7 @@ final class AppModel {
             async let knowledge = link.call(Request(op: .knowledge)).knowledge
             async let settings = link.call(Request(op: .settings)).settings
             async let approvals = link.call(Request(op: .approvals)).approvals
+            async let questions = link.call(Request(op: .questions)).questions
             self.jobs = try await jobs ?? []
             self.decisions = try await decisions ?? []
             self.status = try await status
@@ -128,6 +190,7 @@ final class AppModel {
             self.knowledge = try await knowledge ?? []
             self.settings = try await settings
             self.approvals = try await approvals ?? []
+            self.questions = try await questions ?? []
             refreshError = nil
         } catch {
             refreshError = error.localizedDescription
@@ -143,9 +206,18 @@ final class AppModel {
     var runningJobs: [Job] { jobs.filter { $0.status == .running } }
 
     /// Jobs with an agent waiting for the user's answer.
-    var waitingJobIDs: Set<String> { Set(approvals.map(\.jobID)) }
+    var waitingJobIDs: Set<String> { Set(approvals.map(\.jobID) + questions.map(\.jobID) + replyQuestions.keys) }
 
     func approvals(of jobID: String) -> [Approval] { approvals.filter { $0.jobID == jobID } }
+
+    func questions(of jobID: String) -> [UserQuestion] { questions.filter { $0.jobID == jobID } }
+
+    /// Whether the job opens as a Desk: the user's choice, or when agents worked on it in parallel.
+    func showsDesk(_ jobID: String) -> Bool {
+        if let choice = deskJobs[jobID] { return choice }
+        return !(terminals[jobID] ?? []).isEmpty
+            || timeline(jobID).contains { $0.kind == .run && $0.data?["role"]?.string == RunRole.conductor.rawValue }
+    }
 
     /// Folders of recent jobs, newest first, used to guess the project from a window title.
     var recentFolders: [String] {
@@ -164,6 +236,8 @@ final class AppModel {
         let pending = timeline(id).filter { $0.id.map { !storedIDs.contains($0) } ?? true }
         timelines[id] = stored + pending
         if let job = response.job { upsert(job) }
+        rebuildTranscripts(stored)
+        await loadTerminals(id)
     }
 
     @discardableResult
@@ -310,6 +384,22 @@ final class AppModel {
         } catch {
             actionError = "Could not start the engine. Run `katus install` in a terminal. (\(error.localizedDescription))"
         }
+    }
+
+    /// Transcripts of runs that finished before the app saw them, from their stored events.
+    /// Runs already streaming keep their live text, which the stored events do not have.
+    private func rebuildTranscripts(_ events: [Event]) {
+        var rebuilt: [String: String] = [:]
+        for event in events {
+            guard let run = event.data?["run"]?.string, transcripts[run] == nil else { continue }
+            if event.kind == .run, event.data?["role"]?.string == RunRole.delegate.rawValue { delegatedRuns.insert(run) }
+            if let line = RunTranscript.line(for: event, streamed: false) { rebuilt[run, default: ""] += line }
+        }
+        transcripts.merge(rebuilt) { current, _ in current }
+    }
+
+    func setTerminals(_ list: [TerminalInfo], for jobID: String) {
+        terminals[jobID] = list
     }
 
     /// One request to the engine, for the extensions in other files.

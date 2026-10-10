@@ -1,7 +1,8 @@
 import KatusCore
 import SwiftUI
 
-/// One job as a timeline: each request, where it went, what the agent did and said.
+/// One job as a timeline (each request, where it went, what the agent did and said) or as a Desk
+/// (a grid of its agents and terminals).
 struct JobDetail: View {
     let jobID: String
     @Environment(AppModel.self) private var model
@@ -12,29 +13,46 @@ struct JobDetail: View {
         let items = TimelineItem.build(model.timeline(jobID))
         let live = model.liveText[jobID] ?? ""
 
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(items) { item in
-                    TimelineRow(item: item)
-                }
-                if !live.isEmpty {
-                    RailRow(rail: items.last { $0.event.kind == .decision }?.rail) {
-                        MarkdownView(text: live)
+        let desk = model.showsDesk(jobID)
+        Group {
+            if desk, let job {
+                JobDesk(job: job)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(items) { item in
+                            TimelineRow(item: item)
+                        }
+                        if !live.isEmpty {
+                            RailRow(rail: items.last { $0.event.kind == .decision }?.rail) {
+                                MarkdownView(text: live)
+                            }
+                        }
                     }
+                    .padding(.horizontal, Metrics.timelineInset)
+                    .padding(.vertical, 22)
+                    .frame(maxWidth: Metrics.readableWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .defaultScrollAnchor(.bottom, for: .sizeChanges)
             }
-            .padding(.horizontal, Metrics.timelineInset)
-            .padding(.vertical, 22)
-            .frame(maxWidth: Metrics.readableWidth, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             JobComposer(jobID: jobID, isRunning: job?.status == .running)
         }
         .navigationTitle(job?.title ?? "Job")
         .navigationSubtitle(job.map(Self.subtitle) ?? "")
         .toolbar {
+            Picker("View", selection: Binding(get: { model.showsDesk(jobID) }, set: { model.deskJobs[jobID] = $0 })) {
+                Label("Timeline", systemImage: "list.bullet").tag(false)
+                Label("Desk", systemImage: "rectangle.3.group").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .help("Show the job as a timeline, or as a grid of its agents and terminals")
+            if desk {
+                Button("New Terminal", systemImage: "plus.rectangle.on.rectangle", action: openShell)
+                    .help("Open a shell in this job's folder")
+            }
             if job?.status == .running {
                 Button("Stop", systemImage: "stop.fill", action: stop)
             }
@@ -52,6 +70,10 @@ struct JobDetail: View {
         if let destination = job.lastDestination { text += " with \(destination.displayName)" }
         if job.isPrivate { text += ", private" }
         return text
+    }
+
+    private func openShell() {
+        model.openShell(jobID: jobID)
     }
 
     private func stop() {

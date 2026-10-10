@@ -11,12 +11,14 @@ struct JobGroup: Identifiable {
                      calendar: Calendar = .current) -> [JobGroup] {
         let visible = query.isEmpty ? jobs : jobs.filter { $0.title.localizedStandardContains(query) }
         let finished = visible.filter { $0.status != .running }
-        let today = finished.filter { calendar.isDateInToday($0.updatedAt) }
-        let yesterday = finished.filter { calendar.isDateInYesterday($0.updatedAt) }
-        let earlier = finished.filter { !calendar.isDateInToday($0.updatedAt) && !calendar.isDateInYesterday($0.updatedAt) }
+        let answered = finished.filter { !waiting.contains($0.id) }
+        let today = answered.filter { calendar.isDateInToday($0.updatedAt) }
+        let yesterday = answered.filter { calendar.isDateInYesterday($0.updatedAt) }
+        let earlier = answered.filter { !calendar.isDateInToday($0.updatedAt) && !calendar.isDateInYesterday($0.updatedAt) }
         let running = visible.filter { $0.status == .running }
+        let asking = finished.filter { waiting.contains($0.id) }
         return [
-            JobGroup(title: "Waiting for you", jobs: running.filter { waiting.contains($0.id) }),
+            JobGroup(title: "Waiting for you", jobs: running.filter { waiting.contains($0.id) } + asking),
             JobGroup(title: "Running", jobs: running.filter { !waiting.contains($0.id) }),
             JobGroup(title: "Today", jobs: today),
             JobGroup(title: "Yesterday", jobs: yesterday),

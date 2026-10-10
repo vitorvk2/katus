@@ -95,7 +95,8 @@ public enum EventKind: String, Codable, Sendable {
     case approval
     /// What the job changed in its worktree, or what happened to the branch (merged, pull request, discarded).
     case changes
-    /// An agent asked the user something (data.state pending), or the question was answered.
+    /// An agent asked the user something (data.state pending), the question was answered or expired,
+    /// or a finished reply ends asking the user (state reply).
     case question
     /// A message the user sent to an agent while it was working.
     case steer

@@ -38,3 +38,10 @@ import Testing
         #expect(sequence > 0 && String(decoding: raw, as: UTF8.self).contains("\u{1B}[31m"))
     }
 }
+
+@Suite struct ReplyQuestionTests {
+    @Test func theLastAskingLineIsTheQuestion() {
+        let tail = "Pronto, criei o rascunho.\n\nPrefere que eu envie agora ou revisa antes?"
+        #expect(ReplyQuestion.question(in: tail) == "Prefere que eu envie agora ou revisa antes?")
+    }
+}

@@ -14,8 +14,6 @@ struct MainWindow: View {
             case .job(let id):
                 JobDetail(jobID: id)
                     .id(id)
-            case .desk:
-                DeskView()
             case .routing:
                 RoutingLog()
             case .memory:

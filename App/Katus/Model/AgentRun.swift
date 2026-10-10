@@ -14,7 +14,9 @@ struct AgentRun: Identifiable, Equatable {
     let destination: Destination
     let role: RunRole
     let model: String?
-    let startedAt: Date
+    let title: String?
+    let effort: Effort?
+    var startedAt: Date
     var endedAt: Date?
     var state: State
     /// Tools the agent called during this run.
@@ -22,8 +24,8 @@ struct AgentRun: Identifiable, Equatable {
     /// What the agent answered, once it is done.
     var reply: String?
 
-    /// Runs of the job's latest request, in the order they started. Runs within a request are
-    /// sequential (conductor, then the agent it picked), so this order is also their tree.
+    /// Runs of the job's latest request, in the order they started: the agent that took the request
+    /// (or the conductor), then the agents the conductor delegated to.
     static func latestTurn(_ events: [Event]) -> [AgentRun] {
         var runs: [AgentRun] = []
         for event in events {
@@ -33,23 +35,48 @@ struct AgentRun: Identifiable, Equatable {
             case .run:
                 guard let id = event.data?["run"]?.string, let destination = event.destination else { continue }
                 let state = event.data?["state"]?.string ?? "started"
-                if state == "started" {
+                if state == "started", let index = runs.firstIndex(where: { $0.id == id }) {
+                    // A follow-up for a delegated agent continues its run.
+                    runs[index].state = .running
+                    runs[index].endedAt = nil
+                } else if state == "started" {
                     runs.append(AgentRun(id: id, destination: destination,
                                          role: event.data?["role"]?.string.flatMap(RunRole.init(rawValue:)) ?? .agent,
-                                         model: event.data?["model"]?.string, startedAt: event.ts, state: .running))
+                                         model: event.data?["model"]?.string, title: event.data?["title"]?.string,
+                                         effort: event.data?["effort"]?.string.flatMap(Effort.init(rawValue:)),
+                                         startedAt: event.ts, state: .running))
                 } else if let index = runs.firstIndex(where: { $0.id == id }) {
                     runs[index].state = State(rawValue: state) ?? .done
                     runs[index].endedAt = event.ts
                 }
             case .tool:
-                if let index = runs.lastIndex(where: { $0.state == .running }) { runs[index].steps.append(event) }
+                let run = event.data?["run"]?.string
+                if let index = runs.lastIndex(where: { candidate in run.map { candidate.id == $0 } ?? (candidate.state == .running) }) {
+                    runs[index].steps.append(event)
+                }
             case .reply:
-                if let index = runs.lastIndex(where: { $0.destination == event.destination }) { runs[index].reply = event.text }
+                let run = event.data?["run"]?.string
+                if let index = runs.lastIndex(where: { candidate in run.map { candidate.id == $0 } ?? (candidate.destination == event.destination) }) {
+                    runs[index].reply = event.text
+                }
             default:
                 break
             }
         }
         return runs
+    }
+}
+
+extension AgentRun {
+    var isDelegated: Bool { role == .delegate }
+
+    /// "Codex · high", "Claude · conductor"
+    var subtitle: String {
+        var parts: [String] = []
+        if role == .conductor { parts.append("conductor") }
+        if let effort { parts.append(effort.rawValue) }
+        if let model { parts.append(model) }
+        return parts.joined(separator: " · ")
     }
 }
 
