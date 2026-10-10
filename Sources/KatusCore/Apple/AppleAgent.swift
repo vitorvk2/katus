@@ -35,7 +35,11 @@ public struct AppleAgent: Agent {
                 } catch let error as LanguageModelSession.GenerationError {
                     continuation.finish(throwing: AgentError(message: Self.describe(error)))
                 } catch {
-                    continuation.finish(throwing: error)
+                    if #available(macOS 27.0, *), let error = error as? LanguageModelError {
+                        continuation.finish(throwing: AgentError(message: Self.describe(error)))
+                    } else {
+                        continuation.finish(throwing: error)
+                    }
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -47,6 +51,18 @@ public struct AppleAgent: Agent {
         var earlier = request.history.map { "\($0.role == "user" ? "User" : "Assistant"): \($0.content)" }.joined(separator: "\n\n")
         if earlier.count > historyCharacters { earlier = "…" + earlier.suffix(historyCharacters) }
         return "Earlier in this conversation:\n\(earlier)\n\nNow:\n\(request.prompt)"
+    }
+
+    @available(macOS 27.0, *)
+    static func describe(_ error: LanguageModelError) -> String {
+        switch error {
+        case .contextSizeExceeded:
+            "This request is too long for Apple Intelligence. Turn on local models (oMLX) or send it to a cloud agent."
+        case .guardrailViolation, .refusal:
+            "Apple Intelligence declined this request."
+        default:
+            "Apple Intelligence failed: \(error.localizedDescription)"
+        }
     }
 
     static func describe(_ error: LanguageModelSession.GenerationError) -> String {

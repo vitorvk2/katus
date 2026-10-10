@@ -57,6 +57,7 @@ protocol Awaitable: Sendable {
     var id: String { get }
     var jobID: String { get }
     var createdAt: Date { get }
+    var run: String? { get }
 }
 
 extension Approval: Awaitable {}
@@ -99,7 +100,20 @@ actor Waitlist<Item: Awaitable, Answer: Sendable> {
         return ids.compactMap { self.answer($0, with: answer) }
     }
 
+    /// Ends the open requests of one agent run, used when the run is over: nobody waits for them anymore.
+    func expireAll(run: String, with answer: Answer) -> [Item] {
+        let ids = open.values.filter { $0.run == run }.map(\.id)
+        let expired = ids.compactMap { self.answer($0, with: answer) }
+        for id in ids { early[id] = nil }
+        return expired
+    }
+
     var pending: [Item] {
         open.values.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    /// Whether a run is waiting on the user right now.
+    func isWaiting(run: String) -> Bool {
+        open.values.contains { $0.run == run }
     }
 }

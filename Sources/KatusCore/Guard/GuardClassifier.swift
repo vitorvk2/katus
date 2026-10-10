@@ -28,7 +28,8 @@ public struct GuardClassifier: Sendable {
         if !context.policy.instructions.isEmpty {
             parts.append("Project instructions for agents (excerpt):\n\(context.policy.instructions)")
         }
-        parts.append("Action: \(call.tool)\n\(clip(call.detail, 1200))")
+        // Head and tail: a push at the end of a long command line must still be seen.
+        parts.append("Action: \(call.tool)\n\(CapsuleWriter.clip(call.detail, 1200))")
         return parts.joined(separator: "\n\n")
     }
 
@@ -59,8 +60,8 @@ public struct GuardClassifier: Sendable {
             DynamicGenerationSchema.Property(name: "reason", schema: DynamicGenerationSchema(type: String.self)),
         ])
         let schema = try GenerationSchema(root: verdict, dependencies: [decision])
-        let session = LanguageModelSession(instructions: Self.instructions)
-        let content = try await session.respond(to: prompt, schema: schema).content
+        let content = try await AppleModel.respond(instructions: Self.instructions, to: prompt, schema: schema,
+                                                   maxTokens: 100, timeout: .seconds(20))
         let name = try content.value(String.self, forProperty: "decision")
         guard let parsed = GuardDecision(rawValue: name) else { throw KatusError("guard answered \(name)") }
         return (parsed, (try? content.value(String.self, forProperty: "reason")) ?? "")

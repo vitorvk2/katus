@@ -25,8 +25,9 @@ struct AgentRun: Identifiable, Equatable {
     var reply: String?
 
     /// Runs of the job's latest request, in the order they started: the agent that took the request
-    /// (or the conductor), then the agents the conductor delegated to.
-    static func latestTurn(_ events: [Event]) -> [AgentRun] {
+    /// (or the conductor), then the agents the conductor delegated to. Once the job stopped no run can
+    /// still be at work, even one whose end was never recorded (the engine stopped mid-turn).
+    static func latestTurn(_ events: [Event], jobRunning: Bool = true) -> [AgentRun] {
         var runs: [AgentRun] = []
         for event in events {
             switch event.kind {
@@ -62,6 +63,9 @@ struct AgentRun: Identifiable, Equatable {
             default:
                 break
             }
+        }
+        if !jobRunning {
+            for index in runs.indices where runs[index].state == .running { runs[index].state = .failed }
         }
         return runs
     }

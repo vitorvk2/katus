@@ -140,6 +140,10 @@ public final class Store: Sendable {
                 t.column("updatedAt", .datetime).notNull()
             }
         }
+        migrator.registerMigration("v5-event-kind") { db in
+            // The engine looks up a job's last input, changes or runs on every guarded tool call.
+            try db.create(index: "event_on_jobID_kind", on: "event", columns: ["jobID", "kind"])
+        }
         try migrator.migrate(db)
     }
 
@@ -169,13 +173,19 @@ public final class Store: Sendable {
         try jobs(limit: 1).first
     }
 
-    /// Jobs left running by a previous engine process can never finish.
-    public func failInterruptedJobs() throws -> Int {
+    /// Jobs left running by a previous engine process can never finish. Returns their ids.
+    public func failInterruptedJobs() throws -> [String] {
         try db.write { db in
+            let ids = try String.fetchAll(db, sql: "SELECT id FROM job WHERE status = ?", arguments: [JobStatus.running.rawValue])
             try db.execute(sql: "UPDATE job SET status = ?, updatedAt = ? WHERE status = ?",
                            arguments: [JobStatus.failed.rawValue, Date(), JobStatus.running.rawValue])
-            return db.changesCount
+            return ids
         }
+    }
+
+    /// Jobs that still have a worktree, whatever their age.
+    public func jobsWithWorktree() throws -> [Job] {
+        try db.read { try Job.filter(Column("worktree") != nil).fetchAll($0) }
     }
 
     // MARK: Events
@@ -189,6 +199,18 @@ public final class Store: Sendable {
 
     public func events(of jobID: String) throws -> [Event] {
         try db.read { try Event.filter(Column("jobID") == jobID).order(Column("id")).fetchAll($0) }
+    }
+
+    /// The job's events of one kind, oldest first.
+    public func events(of jobID: String, kind: EventKind) throws -> [Event] {
+        try db.read { try Event.filter(Column("jobID") == jobID && Column("kind") == kind.rawValue).order(Column("id")).fetchAll($0) }
+    }
+
+    /// The job's latest event of one kind.
+    public func lastEvent(of jobID: String, kind: EventKind) throws -> Event? {
+        try db.read {
+            try Event.filter(Column("jobID") == jobID && Column("kind") == kind.rawValue).order(Column("id").desc).fetchOne($0)
+        }
     }
 
     /// Pairs each input with the reply that followed it.

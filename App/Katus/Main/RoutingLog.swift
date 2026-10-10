@@ -68,7 +68,7 @@ struct RoutingLog: View {
                                        description: Text("Each request you send is listed here with who handled it."))
             }
         }
-        .task { await model.refresh() }
+        .task { await model.refresh(.decisions) }
     }
 
     private var summary: String {

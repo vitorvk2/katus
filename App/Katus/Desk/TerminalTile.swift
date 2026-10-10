@@ -53,5 +53,11 @@ struct TerminalTile: View {
                 .padding(.leading, 8)
                 .padding(.vertical, 4)
         }
+        // A stop that never landed (the engine was away) gives the button back.
+        .task(id: stopping) {
+            guard stopping else { return }
+            try? await Task.sleep(for: .seconds(5))
+            stopping = false
+        }
     }
 }

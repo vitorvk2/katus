@@ -84,6 +84,22 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: worktree.path))
     }
 
+    @Test func worktreesOfDelegatedAgentsLeftByARestartAreSwept() async throws {
+        let (repo, worktrees) = try await makeRepo()
+        let parent = try #require(try await worktrees.prepare(jobID: "j6", title: "Parent", folder: repo, existing: nil))
+        let idle = try await worktrees.prepareChild(of: parent, runID: "r1", title: "Idle")
+        let busy = try await worktrees.prepareChild(of: parent, runID: "r2", title: "Busy")
+        try "three\n".write(to: busy.directory.appending(path: "src/new.txt"), atomically: true, encoding: .utf8)
+        try await worktrees.commitAll(busy, message: "work")
+
+        #expect(await worktrees.sweepChildren(of: [parent]) == 2)
+        #expect(!FileManager.default.fileExists(atPath: idle.path) && !FileManager.default.fileExists(atPath: busy.path))
+        #expect(FileManager.default.fileExists(atPath: parent.path))
+        // The branch with work stays for the user; the empty one goes.
+        #expect(await Git.succeeds(["show-ref", "--verify", "--quiet", "refs/heads/\(busy.branch)"], in: repo))
+        #expect(!(await Git.succeeds(["show-ref", "--verify", "--quiet", "refs/heads/\(idle.branch)"], in: repo)))
+    }
+
     @Test func foldersOutsideARepositoryRunInPlace() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "katus-plain-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -121,6 +137,41 @@ import Testing
         #expect(await list.expireAll(jobID: "j4", with: .expired).map(\.id) == [mine.id])
         #expect(await list.wait(mine.id) == .expired)
         #expect(await list.pending.map(\.id) == [other.id])
+    }
+
+    @Test func aRunThatEndsExpiresOnlyItsOwnRequests() async {
+        let list = Waitlist<Approval, ApprovalAnswer>()
+        var mine = Approval(jobID: "j7", destination: .codex, tool: "shell", detail: "git push")
+        mine.run = "r1"
+        var sibling = Approval(jobID: "j7", destination: .claude, tool: "Bash", detail: "npm publish")
+        sibling.run = "r2"
+        await list.open(mine)
+        await list.open(sibling)
+        async let waiting = list.wait(mine.id)
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(await list.expireAll(run: "r1", with: .expired).map(\.id) == [mine.id])
+        #expect(await waiting == .expired)
+        #expect(await list.pending.map(\.id) == [sibling.id])
+    }
+
+    @Test func aRunWaitingOnTheUserIsNotIdle() async {
+        let list = Waitlist<UserQuestion, QuestionAnswers?>()
+        var question = UserQuestion(jobID: "j8", destination: .claude, items: [QuestionItem(question: "Cor?", options: [])])
+        question.run = "r3"
+        await list.open(question)
+        #expect(await list.isWaiting(run: "r3"))
+        #expect(!(await list.isWaiting(run: "r4")))
+        await list.answer(question.id, with: ["Cor?": "Azul"])
+        #expect(!(await list.isWaiting(run: "r3")))
+    }
+
+    @Test func anInboxWithNoAgentTakesNothing() async {
+        let inbox = AgentInbox()
+        #expect(!(await inbox.post("oi")))
+        inbox.attach { _ in true }
+        #expect(await inbox.post("oi"))
+        inbox.detach()
+        #expect(!(await inbox.post("oi")))
     }
 
     @Test func questionsRoundTripThroughTheirEvent() throws {

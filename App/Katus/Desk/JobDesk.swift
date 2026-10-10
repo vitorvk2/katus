@@ -10,7 +10,8 @@ struct JobDesk: View {
 
     var body: some View {
         let terminals = (model.terminals[job.id] ?? []).filter { !model.closedTerminals.contains($0.id) }
-        let all = DeskTile.tiles(runs: AgentRun.latestTurn(model.timeline(job.id)), terminals: terminals)
+        let runs = AgentRun.latestTurn(model.timeline(job.id), jobRunning: job.status == .running)
+        let all = DeskTile.tiles(runs: runs, terminals: terminals)
         let shown = all.filter { focused == nil || $0.id == focused }
         GeometryReader { proxy in
             let columns = DeskTile.columns(for: shown.count)

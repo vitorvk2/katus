@@ -11,7 +11,6 @@ struct JobDetail: View {
     var body: some View {
         let job = model.job(jobID)
         let items = TimelineItem.build(model.timeline(jobID))
-        let live = model.liveText[jobID] ?? ""
 
         let desk = model.showsDesk(jobID)
         Group {
@@ -19,22 +18,19 @@ struct JobDetail: View {
                 JobDesk(job: job)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    // A plain stack: following the bottom needs exact heights, which a lazy one only estimates.
+                    VStack(alignment: .leading, spacing: 0) {
                         ForEach(items) { item in
                             TimelineRow(item: item)
                         }
-                        if !live.isEmpty {
-                            RailRow(rail: items.last { $0.event.kind == .decision }?.rail) {
-                                MarkdownView(text: live)
-                            }
-                        }
+                        LiveReplyRow(live: model.liveReply(jobID), rail: items.last { $0.event.kind == .decision }?.rail)
                     }
                     .padding(.horizontal, Metrics.timelineInset)
                     .padding(.vertical, 22)
                     .frame(maxWidth: Metrics.readableWidth, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .defaultScrollAnchor(.bottom, for: .sizeChanges)
+                .followsBottom()
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -96,5 +92,19 @@ struct JobDetail: View {
 
     private func toggleInspector() {
         showInspector.toggle()
+    }
+}
+
+/// The reply streaming at the end of the timeline, drawn on its own as tokens arrive.
+private struct LiveReplyRow: View {
+    let live: LiveText
+    let rail: Destination?
+
+    var body: some View {
+        if !live.value.isEmpty {
+            RailRow(rail: rail) {
+                StreamingMarkdown(text: live.value)
+            }
+        }
     }
 }

@@ -13,7 +13,7 @@ struct ApprovalRow: View {
             ApprovalCard(approval: pending)
                 .frame(maxWidth: 560, alignment: .leading)
         } else {
-            let outcome = answer ?? .expired
+            let outcome = answer ?? id.flatMap { model.chosenAnswers[$0] } ?? .expired
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: outcome.symbol)
                     .foregroundStyle(outcome.allows ? Color.secondary : Color.orange)

@@ -12,11 +12,10 @@ enum ReplyQuestion {
             let schema = try GenerationSchema(root: DynamicGenerationSchema(name: "Verdict", properties: [
                 DynamicGenerationSchema.Property(name: "waits", schema: DynamicGenerationSchema(referenceTo: "Answer")),
             ]), dependencies: [answer])
-            let session = LanguageModelSession(instructions: """
+            let content = try await AppleModel.respond(instructions: """
             Read the end of an AI agent's reply. Answer yes when it asks the user to decide, choose, confirm or provide \
             something before the work can go on. Answer no when the work is done and any question is only an offer of more help.
-            """)
-            let content = try await session.respond(to: tail, schema: schema).content
+            """, to: tail, schema: schema, maxTokens: 20, timeout: .seconds(15))
             return try content.value(String.self, forProperty: "waits") == "yes"
         } catch {
             return endsAsking

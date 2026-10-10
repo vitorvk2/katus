@@ -11,7 +11,9 @@ public final class EngineServer: @unchecked Sendable {
     }
 
     public func start() throws {
-        signal(SIGPIPE, SIG_IGN)
+        // A handler, not SIG_IGN: an ignored SIGPIPE would stay ignored in what the terminals start,
+        // and `cmd | head` there would end in "Broken pipe" errors.
+        signal(SIGPIPE) { _ in }
         let listener = try UnixSocket.listen(at: path)
         Thread.detachNewThread { [self] in
             while let fd = UnixSocket.accept(listener) {
@@ -22,23 +24,57 @@ public final class EngineServer: @unchecked Sendable {
         }
     }
 
+    /// Requests that only wait or stream: when their client leaves they stop, instead of polling or
+    /// holding a subscription for a reader that is gone. Others finish what they started (a merge).
+    static let endWithTheirClient: Set<Operation> = [.subscribe, .waitDelegations, .submit]
+
     private func serve(_ connection: LineConnection) async {
-        defer { connection.close() }
+        var waiting: [Task<Void, Never>] = []
         do {
             for try await line in connection.lines() {
                 guard let request = try? Wire.decoder.decode(Request.self, from: Data(line.utf8)) else {
-                    try connection.send(Response.failure("invalid request"))
+                    try await connection.write(Response.failure("invalid request"))
                     continue
                 }
-                do {
-                    try await handle(request, on: connection)
-                } catch {
-                    // A failed write here means the client left, and the outer catch ends the loop.
-                    try connection.send(Response.failure((error as? KatusError)?.message ?? error.localizedDescription))
+                let work = Task { await self.respond(to: request, on: connection) }
+                if Self.endWithTheirClient.contains(request.op) {
+                    // Reading goes on, so the end of the connection is seen while it waits.
+                    waiting.append(work)
+                } else {
+                    await work.value
                 }
             }
         } catch {
-            // Client went away mid-stream; nothing to clean up beyond the socket.
+            // Client went away mid-stream.
+        }
+        for work in waiting { work.cancel() }
+        for work in waiting { await work.value }
+        connection.close()
+    }
+
+    private func respond(to request: Request, on connection: LineConnection) async {
+        do {
+            try await handle(request, on: connection)
+        } catch {
+            // A failed write here means the client left.
+            try? await connection.write(Response.failure((error as? KatusError)?.message ?? error.localizedDescription))
+        }
+    }
+
+    /// Pings a quiet stream every 15 seconds; a ping that cannot be written ends the subscription.
+    private func keepAlive(_ connection: LineConnection, token: UUID) -> Task<Void, Never> {
+        let hub = engine.hub
+        return Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled else { return }
+                do {
+                    try await connection.write(Response(kind: .ping))
+                } catch {
+                    await hub.unsubscribe(token)
+                    return
+                }
+            }
         }
     }
 
@@ -51,49 +87,49 @@ public final class EngineServer: @unchecked Sendable {
         case .jobs:
             var r = Response(kind: .ok)
             r.jobs = try store.jobs(limit: request.limit ?? 30)
-            try connection.send(r)
+            try await connection.write(r)
 
         case .job:
             let id = try resolve(request.jobID)
             var r = Response(kind: .ok)
             r.job = try store.job(id)
             r.events = try store.events(of: id)
-            try connection.send(r)
+            try await connection.write(r)
 
         case .cancel:
             let id = try resolve(request.jobID)
-            Log.info("job \(id) stopped at a client's request")
             guard await engine.cancel(id) else { throw KatusError("job \(id) is not running") }
-            try connection.send(Response(kind: .ok))
+            Log.info("job \(id) stopped at a client's request")
+            try await connection.write(Response(kind: .ok))
 
         case .status:
             var r = Response(kind: .ok)
             r.status = await engine.status()
-            try connection.send(r)
+            try await connection.write(r)
 
         case .decisions:
             var r = Response(kind: .ok)
             r.decisions = try store.decisions(limit: request.limit ?? 30)
-            try connection.send(r)
+            try await connection.write(r)
 
         case .correct:
             guard let id = request.decisionID, let destination = request.destination else {
                 throw KatusError("correct needs decisionID and destination")
             }
             guard try store.correct(decisionID: id, to: destination) else { throw KatusError("decision \(id) not found") }
-            try connection.send(Response(kind: .ok))
+            try await connection.write(Response(kind: .ok))
 
         case .memorySearch:
             guard let query = request.query, !query.isEmpty else { throw KatusError("memorySearch needs a query") }
             var r = Response(kind: .ok)
             r.hits = await engine.memory.search(query, scope: request.scope ?? .all, limit: request.limit ?? 8)
-            try connection.send(r)
+            try await connection.write(r)
 
         case .memoryRead:
             guard let path = request.path else { throw KatusError("memoryRead needs a path") }
             var r = Response(kind: .ok)
             r.text = try await engine.memory.read(path)
-            try connection.send(r)
+            try await connection.write(r)
 
         case .memoryWrite:
             guard let title = request.title, let content = request.content else {
@@ -102,53 +138,53 @@ public final class EngineServer: @unchecked Sendable {
             var r = Response(kind: .ok)
             r.text = try await engine.memory.write(title: title, content: content, aboutUser: request.aboutUser ?? false,
                                                    jobID: request.jobID)
-            try connection.send(r)
+            try await connection.write(r)
 
         case .memorySync:
             await engine.memory.sync()
             var r = Response(kind: .ok)
             r.memory = await engine.memory.stats()
-            try connection.send(r)
+            try await connection.write(r)
 
         case .proposals:
             var r = Response(kind: .ok)
             r.proposals = await engine.memory.proposals()
-            try connection.send(r)
+            try await connection.write(r)
 
         case .resolveProposal:
             guard let id = request.itemID, let approve = request.approve else {
                 throw KatusError("resolveProposal needs itemID and approve")
             }
             try await engine.memory.resolve(proposal: id, approve: approve)
-            try connection.send(Response(kind: .ok))
+            try await connection.write(Response(kind: .ok))
 
         case .knowledge:
             var r = Response(kind: .ok)
             r.knowledge = await engine.memory.knowledge()
-            try connection.send(r)
+            try await connection.write(r)
 
         case .forgetKnowledge:
             guard let id = request.itemID else { throw KatusError("forgetKnowledge needs itemID") }
             try await engine.memory.forget(knowledge: id)
-            try connection.send(Response(kind: .ok))
+            try await connection.write(Response(kind: .ok))
 
         case .settings:
             var r = Response(kind: .ok)
             r.settings = await engine.settings()
-            try connection.send(r)
+            try await connection.write(r)
 
         case .updateAgents:
             guard let agents = request.agents else { throw KatusError("updateAgents needs agents") }
             try await engine.updateAgents(agents)
             var r = Response(kind: .ok)
             r.settings = await engine.settings()
-            try connection.send(r)
+            try await connection.write(r)
 
         case .setOpenRouterKey:
             try await engine.setOpenRouterKey(request.secret)
             var r = Response(kind: .ok)
             r.settings = await engine.settings()
-            try connection.send(r)
+            try await connection.write(r)
 
         case .transcribe:
             guard let audio = request.audio, let wav = Data(base64Encoded: audio) else {
@@ -156,68 +192,68 @@ public final class EngineServer: @unchecked Sendable {
             }
             var r = Response(kind: .ok)
             r.text = try await engine.transcribe(wav: wav)
-            try connection.send(r)
+            try await connection.write(r)
 
         case .approvals:
             var r = Response(kind: .ok)
             r.approvals = await engine.pendingApprovals()
-            try connection.send(r)
+            try await connection.write(r)
 
         case .answerApproval:
             guard let id = request.approvalID, let answer = request.answer else {
                 throw KatusError("answerApproval needs approvalID and answer")
             }
             guard await engine.answerApproval(id, with: answer) else { throw KatusError("That request was already answered.") }
-            try connection.send(Response(kind: .ok))
+            try await connection.write(Response(kind: .ok))
 
         case .changes:
             var r = Response(kind: .ok)
             r.changes = try await engine.changes(try resolve(request.jobID))
-            try connection.send(r)
+            try await connection.write(r)
 
         case .merge:
             try await engine.merge(try resolve(request.jobID), message: request.text)
-            try connection.send(Response(kind: .ok))
+            try await connection.write(Response(kind: .ok))
 
         case .pullRequest:
             var r = Response(kind: .ok)
             r.text = try await engine.pullRequest(try resolve(request.jobID), title: request.title, body: request.content)
-            try connection.send(r)
+            try await connection.write(r)
 
         case .discard:
             try await engine.discard(try resolve(request.jobID))
-            try connection.send(Response(kind: .ok))
+            try await connection.write(Response(kind: .ok))
 
         case .questions:
             var r = Response(kind: .ok)
             r.questions = await engine.pendingQuestions()
-            try connection.send(r)
+            try await connection.write(r)
 
         case .answerQuestion:
             guard let id = request.questionID else { throw KatusError("answerQuestion needs questionID") }
             guard await engine.answerQuestion(id, answers: request.answers) else {
                 throw KatusError("That question was already answered.")
             }
-            try connection.send(Response(kind: .ok))
+            try await connection.write(Response(kind: .ok))
 
         case .steer:
             guard let text = request.text, !text.isEmpty else { throw KatusError("steer needs text") }
             guard await engine.steer(try resolve(request.jobID), text: text) else {
                 throw KatusError("No agent is working on that job right now. Send it as a new message instead.")
             }
-            try connection.send(Response(kind: .ok))
+            try await connection.write(Response(kind: .ok))
 
         case .folderRules:
             var r = Response(kind: .ok)
             r.rules = try await engine.folderRules()
-            try connection.send(r)
+            try await connection.write(r)
 
         case .saveFolderRule:
             guard let rule = request.rule else { throw KatusError("saveFolderRule needs rule") }
             try await engine.save(rule)
             var r = Response(kind: .ok)
             r.rules = try await engine.folderRules()
-            try connection.send(r)
+            try await connection.write(r)
 
         case .folderPolicy:
             guard let path = request.path else { throw KatusError("folderPolicy needs path") }
@@ -225,42 +261,42 @@ public final class EngineServer: @unchecked Sendable {
             var r = Response(kind: .ok)
             r.policy = FolderPolicyInfo(level: policy.level, notes: policy.notes,
                                         instructionFiles: FolderPolicy.instructionFiles(for: path))
-            try connection.send(r)
+            try await connection.write(r)
 
         case .guardCheck:
             guard let path = request.path, let command = request.text else { throw KatusError("guardCheck needs path and text") }
             let verdict = await engine.check(command: command, in: path, request: request.content ?? "")
             var r = Response(kind: .ok)
             r.verdict = GuardCheck(decision: verdict.decision, reason: verdict.reason, source: verdict.source)
-            try connection.send(r)
+            try await connection.write(r)
 
         case .delegate:
             guard let jobID = request.jobID, let task = request.text, !task.isEmpty else { throw KatusError("delegate needs jobID and text") }
             var r = Response(kind: .ok)
             r.delegation = try await engine.delegate(jobID: jobID, task: task, agent: request.destination, effort: request.effort,
                                                      title: request.title, parent: request.runID)
-            try connection.send(r)
+            try await connection.write(r)
 
         case .waitDelegations:
             guard let jobID = request.jobID else { throw KatusError("waitDelegations needs jobID") }
             var r = Response(kind: .ok)
             r.delegations = await engine.waitForDelegations(jobID: jobID, ids: request.runIDs ?? [], timeout: request.timeout ?? 600)
-            try connection.send(r)
+            try await connection.write(r)
 
         case .delegations:
             var r = Response(kind: .ok)
             r.delegations = await engine.delegations(of: try resolve(request.jobID))
-            try connection.send(r)
+            try await connection.write(r)
 
         case .messageDelegation:
             guard let id = request.runID, let text = request.text else { throw KatusError("messageDelegation needs runID and text") }
             try await engine.message(delegation: id, text: text)
-            try connection.send(Response(kind: .ok))
+            try await connection.write(Response(kind: .ok))
 
         case .stopDelegation:
             guard let id = request.runID else { throw KatusError("stopDelegation needs runID") }
             await engine.stop(delegation: id)
-            try connection.send(Response(kind: .ok))
+            try await connection.write(Response(kind: .ok))
 
         case .openTerminal:
             // No text opens an interactive shell.
@@ -268,26 +304,26 @@ public final class EngineServer: @unchecked Sendable {
             var r = Response(kind: .ok)
             r.terminal = try await engine.openTerminal(jobID: try resolve(request.jobID), command: request.text ?? "",
                                                        title: request.title, size: size)
-            try connection.send(r)
+            try await connection.write(r)
 
         case .terminals:
             var r = Response(kind: .ok)
             r.terminals = await engine.terminals(of: try resolve(request.jobID))
-            try connection.send(r)
+            try await connection.write(r)
 
         case .terminalInput:
             guard let id = request.terminalID, let bytes = request.bytes.flatMap({ Data(base64Encoded: $0) }) else {
                 throw KatusError("terminalInput needs terminalID and bytes")
             }
             try await engine.writeTerminal(id, data: bytes)
-            try connection.send(Response(kind: .ok))
+            try await connection.write(Response(kind: .ok))
 
         case .terminalResize:
             guard let id = request.terminalID, let cols = request.cols, let rows = request.rows else {
                 throw KatusError("terminalResize needs terminalID, cols and rows")
             }
             try await engine.resizeTerminal(id, cols: cols, rows: rows)
-            try connection.send(Response(kind: .ok))
+            try await connection.write(Response(kind: .ok))
 
         case .terminalReplay:
             guard let id = request.terminalID else { throw KatusError("terminalReplay needs terminalID") }
@@ -295,7 +331,7 @@ public final class EngineServer: @unchecked Sendable {
             var r = Response(kind: .ok)
             r.bytes = data.base64EncodedString()
             r.sequence = sequence
-            try connection.send(r)
+            try await connection.write(r)
 
         case .terminalText:
             guard let id = request.terminalID else { throw KatusError("terminalText needs terminalID") }
@@ -303,26 +339,30 @@ public final class EngineServer: @unchecked Sendable {
             var r = Response(kind: .ok)
             r.terminal = info
             r.text = text
-            try connection.send(r)
+            try await connection.write(r)
 
         case .closeTerminal:
             guard let id = request.terminalID else { throw KatusError("closeTerminal needs terminalID") }
-            try await engine.closeTerminal(id)
-            try connection.send(Response(kind: .ok))
+            try await engine.closeTerminal(id, dismiss: request.dismiss == true)
+            try await connection.write(Response(kind: .ok))
 
         case .takeOver:
             var r = Response(kind: .ok)
             r.terminal = try await engine.takeOver(jobID: try resolve(request.jobID), run: request.runID)
-            try connection.send(r)
+            try await connection.write(r)
 
         case .subscribe:
             let (token, stream) = await engine.hub.subscribe(jobID: request.jobID)
-            defer { Task { await engine.hub.unsubscribe(token) } }
-            try connection.send(Response(kind: .ok))
+            let pings = keepAlive(connection, token: token)
+            defer {
+                pings.cancel()
+                Task { await engine.hub.unsubscribe(token) }
+            }
+            try await connection.write(Response(kind: .ok))
             for await event in stream {
                 var r = Response(kind: .event)
                 r.event = event
-                try connection.send(r)
+                try await connection.write(r)
             }
         }
     }
@@ -360,17 +400,21 @@ public final class EngineServer: @unchecked Sendable {
         }
         var accepted = Response(kind: .ok)
         accepted.job = job
-        try connection.send(accepted)
+        try await connection.write(accepted)
         guard let (token, stream) = subscription else { return }
-        defer { Task { await engine.hub.unsubscribe(token) } }
+        let pings = keepAlive(connection, token: token)
+        defer {
+            pings.cancel()
+            Task { await engine.hub.unsubscribe(token) }
+        }
         for await event in stream {
             var r = Response(kind: .event)
             r.event = event
-            try connection.send(r)
+            try await connection.write(r)
             if event.kind == .status, let status = event.text.flatMap(JobStatus.init(rawValue:)), status.isFinal { break }
         }
         var end = Response(kind: .end)
         end.job = try engine.store.job(jobID)
-        try connection.send(end)
+        try await connection.write(end)
     }
 }

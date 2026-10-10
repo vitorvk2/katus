@@ -31,8 +31,8 @@ public struct AppleGatekeeper: Sendable {
                        available: Set<Destination>) async throws -> GatekeeperVerdict {
         guard Self.isAvailable else { throw KatusError("Apple Intelligence is not available on this Mac") }
         let instructions = Gatekeeper.systemPrompt(continuing: continuing, corrections: corrections, available: available)
-        let session = LanguageModelSession(instructions: instructions)
-        let content = try await session.respond(to: text, schema: Self.schema(available: available)).content
+        let content = try await AppleModel.respond(instructions: instructions, to: text, schema: Self.schema(available: available),
+                                                   maxTokens: 120, timeout: .seconds(20))
         let name = try content.value(String.self, forProperty: "destination")
         guard let destination = Destination(rawValue: name) else { throw KatusError("Apple gatekeeper chose \(name)") }
         return GatekeeperVerdict(destination: destination,

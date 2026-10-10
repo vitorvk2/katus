@@ -66,6 +66,26 @@ public struct Worktrees: Sendable {
         if ahead == "0" { _ = try? await Git.run(["branch", "-D", child.branch], in: repo) }
     }
 
+    /// Delegated agents' worktrees live only while their job's turn runs, so any found at start were
+    /// left by an engine that stopped mid-turn. They are removed; branches holding work stay.
+    public func sweepChildren(of parents: [Worktree]) async -> Int {
+        var removed = 0
+        for parent in parents {
+            let parentFolder = URL(fileURLWithPath: parent.path)
+            let prefix = parentFolder.lastPathComponent + "-"
+            let folder = parentFolder.deletingLastPathComponent()
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+            for name in names where name.hasPrefix(prefix) {
+                let path = folder.appending(path: name, directoryHint: .isDirectory)
+                guard let branch = try? await Git.line(["symbolic-ref", "--quiet", "--short", "HEAD"], in: path) else { continue }
+                await removeChild(Worktree(repo: parent.repo, path: path.path, branch: branch, base: parent.branch,
+                                           baseCommit: parent.baseCommit, subpath: parent.subpath))
+                removed += 1
+            }
+        }
+        return removed
+    }
+
     /// True when the agents left nothing behind: no edits and no commits.
     public func isUntouched(_ worktree: Worktree) async -> Bool {
         let folder = URL(fileURLWithPath: worktree.path)

@@ -4,6 +4,7 @@ import SwiftUI
 /// Permission requests and worktree changes: the parts of a job that wait on the user.
 extension AppModel {
     func answer(_ approvalID: String, _ answer: ApprovalAnswer) {
+        settle(request: approvalID, answer: answer)
         Task {
             var request = Request(op: .answerApproval)
             request.approvalID = approvalID
@@ -11,8 +12,11 @@ extension AppModel {
             do {
                 _ = try await call(request)
             } catch {
-                actionError = "Could not answer the request: \(error.localizedDescription)"
-                await refresh()
+                // Answered meanwhile (from a notification, the terminal) is what the user wanted anyway.
+                if !error.localizedDescription.contains("already answered") {
+                    actionError = "Could not answer the request: \(error.localizedDescription)"
+                }
+                await refresh(.requests)
             }
         }
     }
@@ -31,7 +35,7 @@ extension AppModel {
         request.text = message
         _ = try await call(request)
         setChanges(nil, for: jobID)
-        await refresh()
+        await refresh(.jobs)
     }
 
     /// Pushes the branch and opens (or updates) its pull request. Returns the URL.
@@ -41,7 +45,7 @@ extension AppModel {
         request.jobID = jobID
         request.title = title
         let url = try await call(request).text ?? ""
-        await refresh()
+        await refresh(.jobs)
         return url
     }
 
@@ -50,13 +54,14 @@ extension AppModel {
         request.jobID = jobID
         _ = try await call(request)
         setChanges(nil, for: jobID)
-        await refresh()
+        await refresh(.jobs)
     }
 }
 
 /// Questions, messages to agents at work, terminals and folder rules.
 extension AppModel {
     func answer(question id: String, answers: QuestionAnswers) {
+        settle(request: id)
         Task {
             var request = Request(op: .answerQuestion)
             request.questionID = id
@@ -64,8 +69,10 @@ extension AppModel {
             do {
                 _ = try await call(request)
             } catch {
-                actionError = "Could not send the answer: \(error.localizedDescription)"
-                await refresh()
+                if !error.localizedDescription.contains("already answered") {
+                    actionError = "Could not send the answer: \(error.localizedDescription)"
+                }
+                await refresh(.requests)
             }
         }
     }
@@ -129,16 +136,17 @@ extension AppModel {
         }
     }
 
-    /// Stops the terminal and takes it off the Desk.
+    /// Stops the terminal and has the engine forget it, so it stays closed after a relaunch.
     func close(terminal id: String) {
         closedTerminals.insert(id)
-        stop(terminal: id)
+        stop(terminal: id, dismiss: true)
     }
 
-    func stop(terminal id: String) {
+    func stop(terminal id: String, dismiss: Bool = false) {
         Task {
             var request = Request(op: .closeTerminal)
             request.terminalID = id
+            request.dismiss = dismiss
             _ = try? await call(request)
         }
     }
@@ -150,14 +158,13 @@ extension AppModel {
         _ = try? await call(request)
     }
 
-    func resize(terminal id: String, cols: Int, rows: Int) {
-        Task {
-            var request = Request(op: .terminalResize)
-            request.terminalID = id
-            request.cols = cols
-            request.rows = rows
-            _ = try? await call(request)
-        }
+    /// The terminal views send sizes one at a time, so they reach the engine in order.
+    func resize(terminal id: String, cols: Int, rows: Int) async {
+        var request = Request(op: .terminalResize)
+        request.terminalID = id
+        request.cols = cols
+        request.rows = rows
+        _ = try? await call(request)
     }
 
     /// What the terminal printed so far, and the number of its last chunk.

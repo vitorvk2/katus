@@ -18,18 +18,31 @@ final class DescriptorLines: @unchecked Sendable {
         self.source = source
         self.stream = stream
 
-        var pending = Data()
+        var pending: [UInt8] = []
+        /// Bytes of `pending` already searched: a long line arriving in many reads is scanned once.
+        var scanned = 0
+        var chunk = [UInt8](repeating: 0, count: 65_536)
         func emitLines() {
-            while let newline = pending.firstIndex(of: 0x0A) {
-                var line = pending[pending.startIndex..<newline]
-                if line.last == 0x0D { line = line.dropLast() }
-                if !line.isEmpty { continuation.yield(String(decoding: line, as: UTF8.self)) }
-                pending.removeSubrange(pending.startIndex...newline)
+            var start = 0
+            pending.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var from = scanned
+                while from < raw.count, let hit = memchr(base + from, 0x0A, raw.count - from) {
+                    let newline = base.distance(to: UnsafeRawPointer(hit))
+                    var end = newline
+                    if end > start, raw[end - 1] == 0x0D { end -= 1 }
+                    if end > start {
+                        continuation.yield(String(decoding: UnsafeRawBufferPointer(rebasing: raw[start..<end]), as: UTF8.self))
+                    }
+                    start = newline + 1
+                    from = start
+                }
             }
+            if start > 0 { pending.removeFirst(start) }
+            scanned = pending.count
         }
 
         source.setEventHandler {
-            var chunk = [UInt8](repeating: 0, count: 65_536)
             var ended = false
             while true {
                 let count = read(fd, &chunk, chunk.count)
@@ -52,7 +65,11 @@ final class DescriptorLines: @unchecked Sendable {
                 source.cancel()
             }
         }
-        source.setCancelHandler(handler: onCancel)
+        // A reader stopped from outside (a connection closed) ends its stream too, so nobody waits on it.
+        source.setCancelHandler {
+            continuation.finish()
+            onCancel()
+        }
         continuation.onTermination = { _ in source.cancel() }
         source.resume()
     }

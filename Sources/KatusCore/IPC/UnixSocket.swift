@@ -48,7 +48,10 @@ enum UnixSocket {
         return fd
     }
 
+    /// Waits for the next client. Running out of descriptors or memory is a moment to wait through,
+    /// not a reason to stop serving: the engine would stay up with nobody able to reach it.
     static func accept(_ listener: Int32) -> Int32? {
+        var short = false
         while true {
             let fd = Darwin.accept(listener, nil, nil)
             if fd >= 0 {
@@ -56,7 +59,16 @@ enum UnixSocket {
                 closeOnExec(fd)
                 return fd
             }
-            if errno != EINTR { return nil }
+            switch errno {
+            case EINTR, ECONNABORTED:
+                continue
+            case EMFILE, ENFILE, ENOBUFS, ENOMEM:
+                if !short { Log.error("accept: \(String(cString: strerror(errno))), waiting for descriptors to free up") }
+                short = true
+                usleep(100_000)
+            default:
+                return nil
+            }
         }
     }
 
@@ -82,6 +94,7 @@ public final class LineConnection: @unchecked Sendable {
     private let descriptor: Descriptor
     private let lock = NSLock()
     private var reader: DescriptorLines?
+    private let writer = DispatchQueue(label: "dev.katus.connection.write")
 
     init(fd: Int32) {
         descriptor = Descriptor(fd)
@@ -103,6 +116,20 @@ public final class LineConnection: @unchecked Sendable {
         var data = try Wire.encoder.encode(value)
         data.append(0x0A)
         try descriptor.whileOpen { fd in try Self.writeAll(fd, data) }
+    }
+
+    /// Writes from the connection's own queue: a client slow to read then holds that queue,
+    /// never a thread of the pool the engine runs on.
+    public func write<T: Encodable>(_ value: T) async throws {
+        var data = try Wire.encoder.encode(value)
+        data.append(0x0A)
+        let descriptor = self.descriptor
+        let line = data
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            writer.async {
+                continuation.resume(with: Result { try descriptor.whileOpen { fd in try Self.writeAll(fd, line) } })
+            }
+        }
     }
 
     public func close() {

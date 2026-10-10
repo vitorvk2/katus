@@ -6,17 +6,30 @@ final class TerminalStreams {
     static let shared = TerminalStreams()
 
     typealias Sink = (_ sequence: Int, _ bytes: [UInt8]) -> Void
-    private var sinks: [String: Sink] = [:]
+    private struct Attachment {
+        let token: UUID
+        let sink: Sink
+        /// Called when the stream broke (the engine reconnected): the view replays from scratch.
+        let reset: () -> Void
+    }
+    private var attachments: [String: Attachment] = [:]
 
-    func attach(_ terminalID: String, sink: @escaping Sink) {
-        sinks[terminalID] = sink
+    /// Returns a token for `detach`, so a view going away never removes the one that replaced it.
+    func attach(_ terminalID: String, sink: @escaping Sink, reset: @escaping () -> Void) -> UUID {
+        let token = UUID()
+        attachments[terminalID] = Attachment(token: token, sink: sink, reset: reset)
+        return token
     }
 
-    func detach(_ terminalID: String) {
-        sinks[terminalID] = nil
+    func detach(_ terminalID: String, token: UUID) {
+        if attachments[terminalID]?.token == token { attachments[terminalID] = nil }
     }
 
     func deliver(_ terminalID: String, sequence: Int, bytes: [UInt8]) {
-        sinks[terminalID]?(sequence, bytes)
+        attachments[terminalID]?.sink(sequence, bytes)
+    }
+
+    func resetAll() {
+        for attachment in attachments.values { attachment.reset() }
     }
 }

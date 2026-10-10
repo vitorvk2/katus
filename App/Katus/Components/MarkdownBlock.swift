@@ -1,3 +1,5 @@
+import Foundation
+
 /// The block structure of a Markdown reply.
 enum MarkdownBlock: Equatable {
     struct ListItem: Equatable {
@@ -14,6 +16,45 @@ enum MarkdownBlock: Equatable {
     case code(String)
     case quote(String)
     case rule
+
+    /// Where the finished part of a streaming reply ends: right after its last blank line outside a
+    /// code block. What comes before it no longer changes as more text arrives.
+    static func settledEnd(of text: String) -> String.Index {
+        var end = text.startIndex
+        var inCode = false
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        // The last line may still be half written.
+        for line in lines.dropLast() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                inCode.toggle()
+            } else if trimmed.isEmpty, !inCode {
+                end = text.index(after: line.endIndex)
+            }
+        }
+        return end
+    }
+
+    /// The blocks of a text, parsed once: a streaming reply draws its finished part again on every
+    /// batch of tokens, and long replies are drawn by several views.
+    static func blocks(of text: String) -> [MarkdownBlock] {
+        let key = text as NSString
+        if let parsed = cache.object(forKey: key) { return parsed.blocks }
+        let blocks = parse(text)
+        cache.setObject(Parsed(blocks), forKey: key, cost: text.utf8.count)
+        return blocks
+    }
+
+    private final class Parsed {
+        let blocks: [MarkdownBlock]
+        init(_ blocks: [MarkdownBlock]) { self.blocks = blocks }
+    }
+
+    private static let cache: NSCache<NSString, Parsed> = {
+        let cache = NSCache<NSString, Parsed>()
+        cache.totalCostLimit = 8_000_000
+        return cache
+    }()
 
     static func parse(_ text: String) -> [MarkdownBlock] {
         var blocks: [MarkdownBlock] = []

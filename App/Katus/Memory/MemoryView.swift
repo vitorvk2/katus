@@ -28,7 +28,7 @@ struct MemoryView: View {
                 .fixedSize()
             }
         }
-        .task { await model.refresh() }
+        .task { await model.refresh(.memory) }
     }
 
     private var subtitle: String {

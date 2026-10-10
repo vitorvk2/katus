@@ -10,7 +10,6 @@ struct PanelJobView: View {
     var body: some View {
         let turn = TurnSummary(events: model.timeline(jobID))
         let job = model.job(jobID)
-        let text = model.liveText[jobID] ?? turn.reply ?? ""
 
         VStack(alignment: .leading, spacing: 12) {
             if let decision = turn.decision, let destination = decision.destination {
@@ -35,15 +34,7 @@ struct PanelJobView: View {
             ForEach(model.approvals(of: jobID)) { ApprovalCard(approval: $0, compact: true) }
             ForEach(model.questions(of: jobID)) { QuestionCard(question: $0, compact: true) }
 
-            if !text.isEmpty {
-                ScrollView {
-                    MarkdownView(text: text)
-                        .padding(.trailing, 6)
-                }
-                .defaultScrollAnchor(.bottom, for: .sizeChanges)
-                .frame(maxHeight: Metrics.panelReplyHeight)
-                .fixedSize(horizontal: false, vertical: true)
-            }
+            PanelReply(live: model.liveReply(jobID), stored: turn.reply)
 
             if let problem = turn.problem, let message = problem.text {
                 Label(message, systemImage: problem.kind == .error ? "xmark.octagon" : "exclamationmark.triangle")
@@ -53,6 +44,25 @@ struct PanelJobView: View {
             }
 
             PanelJobFooter(jobID: jobID, status: job?.status, controller: controller)
+        }
+    }
+}
+
+/// The reply as it streams, then as stored. Only this view reads the streamed text.
+private struct PanelReply: View {
+    let live: LiveText
+    let stored: String?
+
+    var body: some View {
+        let text = live.value.isEmpty ? stored ?? "" : live.value
+        if !text.isEmpty {
+            ScrollView {
+                StreamingMarkdown(text: text)
+                    .padding(.trailing, 6)
+            }
+            .followsBottom()
+            .frame(maxHeight: Metrics.panelReplyHeight)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

@@ -22,7 +22,7 @@ public struct AgyAgent: Agent {
         }
         let message: JSONValue = .object(["event": .string("user"), "message": .object(["content": .string(prompt)])])
         return runCLI(executable: binary, arguments: args, cwd: request.cwd,
-                      stdin: Data((message.compactText + "\n").utf8), parser: AgyParser())
+                      stdin: Data((message.compactText + "\n").utf8), lifetime: request.lifetime, parser: AgyParser())
     }
 }
 

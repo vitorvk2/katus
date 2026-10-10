@@ -64,6 +64,7 @@ public struct ClaudeAgent: Agent {
                 continuation.finish(throwing: error)
                 return
             }
+            request.lifetime?.attach { await process.exited() }
             let channel = ClaudeChannel(process)
             let task = Task {
                 do {
@@ -72,6 +73,7 @@ public struct ClaudeAgent: Agent {
                     defer { request.inbox?.detach() }
                     var parser = ClaudeParser()
                     for try await line in process.lines {
+                        request.lifetime?.touch()
                         guard let json = JSONValue.parse(line) else { continue }
                         switch json["type"]?.string {
                         case "control_request":
@@ -205,7 +207,8 @@ final class ClaudeChannel: @unchecked Sendable {
         guard running else { return }
         try? send(["type": .string("control_request"), "request_id": .string("interrupt"),
                    "request": .object(["subtype": .string("interrupt")])])
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [process] in process.shutdown() }
+        // A stopped run winds down fast: its slot and its folder wait for it to be gone.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [process] in process.shutdown(grace: 2) }
     }
 
     private func sendUser(_ text: String) throws {

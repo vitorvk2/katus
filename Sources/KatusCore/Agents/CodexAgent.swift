@@ -18,8 +18,10 @@ public struct CodexAgent: Agent {
             let arguments = ["app-server"] + settings.overrides + (request.tools.map(Self.overrides) ?? [])
             let client: CodexClient
             do {
-                client = CodexClient(try DuplexProcess(executable: binary, arguments: arguments, cwd: request.cwd,
-                                                       environment: SystemEnv.forChildren()))
+                let process = try DuplexProcess(executable: binary, arguments: arguments, cwd: request.cwd,
+                                                environment: SystemEnv.forChildren())
+                request.lifetime?.attach { await process.exited() }
+                client = CodexClient(process)
             } catch {
                 continuation.finish(throwing: error)
                 return
@@ -84,12 +86,13 @@ public struct CodexAgent: Agent {
         let turnID = turn["turn"]?["id"]?.string
         client.activeTurn = turnID.map { (threadID, $0) }
         if let turnID {
-            request.inbox?.attach { text in client.steer(thread: threadID, turn: turnID, text: text) }
+            request.inbox?.attach { text in await client.steer(thread: threadID, turn: turnID, text: text) }
         }
         defer { request.inbox?.detach() }
 
         var translator = CodexTranslator(turnID: turnID, cwd: request.cwd.path)
         for try await message in client.incoming {
+            request.lifetime?.touch()
             if let id = message["id"], let method = message["method"]?.string {
                 let params = message["params"] ?? .object([:])
                 if method == "item/tool/requestUserInput" {
@@ -221,13 +224,21 @@ final class CodexClient: @unchecked Sendable {
         try send(["id": id, "result": result])
     }
 
-    /// Adds a message to the running turn. False when the turn has moved on.
-    func steer(thread: String, turn: String, text: String) -> Bool {
+    /// Adds a message to the running turn. True only once Codex accepted it: the turn may have ended
+    /// between the check here and the server, and then the message was not delivered.
+    func steer(thread: String, turn: String, text: String) async -> Bool {
         guard activeTurn?.turn == turn else { return false }
-        return (try? send(["id": .number(Double(takeID())), "method": .string("turn/steer"), "params": .object([
+        let params: JSONValue = .object([
             "threadId": .string(thread), "expectedTurnId": .string(turn),
             "input": .array([.object(["type": .string("text"), "text": .string(text)])]),
-        ])])) != nil
+        ])
+        do {
+            _ = try await withDeadline(.seconds(10)) { try await self.request("turn/steer", params) }
+            return true
+        } catch {
+            Log.warn("codex did not take the message: \(error.localizedDescription)")
+            return false
+        }
     }
 
     func respond(_ id: JSONValue, error message: String) throws {
@@ -244,7 +255,8 @@ final class CodexClient: @unchecked Sendable {
         activeTurn = nil
         try? send(["id": .number(Double(takeID())), "method": .string("turn/interrupt"),
                    "params": .object(["threadId": .string(thread), "turnId": .string(turn)])])
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [process] in process.shutdown() }
+        // A stopped run winds down fast: its slot and its folder wait for it to be gone.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [process] in process.shutdown(grace: 2) }
     }
 
     private func send(_ message: [String: JSONValue]) throws {

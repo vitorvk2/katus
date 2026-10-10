@@ -20,21 +20,20 @@ final class AppModel {
     private(set) var knowledge: [Knowledge] = []
     /// Agent switches and whether an OpenRouter key is saved.
     private(set) var settings: SettingsInfo?
-    /// Stored events per job. Streamed text is not stored; it lives in `liveText` until the reply lands.
+    /// Stored events per job. Streamed text is not stored; it lives in `liveReply` until the reply lands.
     private(set) var timelines: [String: [Event]] = [:]
-    private(set) var liveText: [String: String] = [:]
     /// Agents waiting for the user's permission, oldest first.
     private(set) var approvals: [Approval] = []
     /// What each code job changed in its worktree, loaded when the job is shown.
     private(set) var changes: [String: Changes] = [:]
     /// Questions agents are waiting on, oldest first.
     private(set) var questions: [UserQuestion] = []
+    /// What the user picked for requests whose answer the engine has not confirmed yet.
+    private(set) var chosenAnswers: [String: ApprovalAnswer] = [:]
     /// Jobs whose last reply asks the user something, with that question.
     private(set) var replyQuestions: [String: Event] = [:]
     /// Terminals of each job, from their open and exit events.
     private(set) var terminals: [String: [TerminalInfo]] = [:]
-    /// What each agent run printed, as terminal text (ANSI), for the Desk's tiles.
-    private(set) var transcripts: [String: String] = [:]
     /// Jobs shown as a Desk instead of a timeline, by the user's choice.
     var deskJobs: [String: Bool] = [:]
     /// Terminals the user closed; they leave the Desk.
@@ -57,12 +56,47 @@ final class AppModel {
     private(set) var refreshError: String?
 
     private let link = EngineLink()
-    private var started = false
-    private var refreshScheduled = false
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var connectedBefore = false
+    /// Parts to fetch in the next refresh; bursts of events share one.
+    @ObservationIgnored private var refreshParts: Refresh = []
+    /// Only the latest refresh writes, so an older one finishing late never undoes a newer one.
+    @ObservationIgnored private var refreshGeneration = 0
+    /// Counts approval and question events, to tell whether one arrived while a refresh was out.
+    @ObservationIgnored private var requestEpoch = 0
     /// Runs the conductor delegated; their text belongs to their tile, not to the job's reply.
-    private var delegatedRuns: Set<String> = []
+    @ObservationIgnored private var delegatedRuns: Set<String> = []
     /// Runs whose reply already streamed into their transcript.
-    private var streamedRuns: Set<String> = []
+    @ObservationIgnored private var streamedRuns: Set<String> = []
+    /// Ids of the stored events each loaded timeline holds, so one that comes twice is skipped at once.
+    @ObservationIgnored private var seenEvents: [String: Set<Int64>] = [:]
+    /// Streamed reply of each job until the stored reply lands, and what each agent run printed (ANSI)
+    /// for the Desk. Kept out of observation: each one is observed on its own.
+    @ObservationIgnored private var replies: [String: LiveText] = [:]
+    @ObservationIgnored private var transcripts: [String: LiveText] = [:]
+    /// The job of each run with a transcript, to let it go with its job.
+    @ObservationIgnored private var runJobs: [String: String] = [:]
+    /// Streamed text not drawn yet: tokens arrive many times a second and are drawn in batches.
+    @ObservationIgnored private var pendingReplies: [String: String] = [:]
+    @ObservationIgnored private var pendingTranscripts: [String: String] = [:]
+    @ObservationIgnored private var flushScheduled = false
+    /// Jobs whose timeline was loaded or touched, most recent last; old finished ones are let go.
+    @ObservationIgnored private var recentJobs: [String] = []
+    static let keptTimelines = 20
+    /// Jobs a conductor led, which open as a Desk.
+    @ObservationIgnored private var conductedJobs: Set<String> = []
+
+    /// What a refresh fetches.
+    nonisolated struct Refresh: OptionSet, Sendable {
+        let rawValue: Int
+        static let jobs = Refresh(rawValue: 1 << 0)
+        static let decisions = Refresh(rawValue: 1 << 1)
+        static let status = Refresh(rawValue: 1 << 2)
+        static let memory = Refresh(rawValue: 1 << 3)
+        static let settings = Refresh(rawValue: 1 << 4)
+        static let requests = Refresh(rawValue: 1 << 5)
+        static let all: Refresh = [.jobs, .decisions, .status, .memory, .settings, .requests]
+    }
 
     func start() {
         guard !started else { return }
@@ -75,6 +109,9 @@ final class AppModel {
             switch update {
             case .connected:
                 connection = .online
+                // Events sent while the app was away are gone: what was streaming is reloaded.
+                if connectedBefore { resync() }
+                connectedBefore = true
                 await refresh()
             case .disconnected:
                 connection = .offline
@@ -88,43 +125,154 @@ final class AppModel {
         let run = event.data?["run"]?.string
         switch event.kind {
         case .text:
-            if let run {
-                transcripts[run, default: ""] += RunTranscript.terminalText(event.text ?? "")
-                streamedRuns.insert(run)
-            }
-            if run.map({ !delegatedRuns.contains($0) }) ?? true { liveText[event.jobID, default: ""] += event.text ?? "" }
+            stream(event.text ?? "", jobID: event.jobID, run: run)
             return
+        case .terminal where event.data?["output"] != nil:
+            applyTerminal(event)
+            return
+        default:
+            break
+        }
+        // A stored event can arrive twice: live, and in a timeline loaded meanwhile.
+        if let id = event.id, !seenEvents[event.jobID, default: []].insert(id).inserted { return }
+        switch event.kind {
         case .terminal:
             applyTerminal(event)
-            if event.data?["output"] != nil { return }
         case .run:
             if event.data?["role"]?.string == RunRole.delegate.rawValue, let run { delegatedRuns.insert(run) }
+            if event.data?["role"]?.string == RunRole.conductor.rawValue { conductedJobs.insert(event.jobID) }
+            // A run that ended without its reply (a failure before a retry) leaves nothing to keep streaming.
+            if event.data?["state"]?.string != "started", let run, !delegatedRuns.contains(run) { endReply(event.jobID) }
         case .question where event.data?["state"]?.string == "reply":
             replyQuestions[event.jobID] = event
             onReplyQuestion?(event)
         case .question:
+            requestEpoch += 1
             applyQuestion(event)
         case .input:
-            replyQuestions[event.jobID] = nil
+            if replyQuestions.removeValue(forKey: event.jobID) != nil { onQuestionClosed?("reply-" + event.jobID) }
         case .reply:
-            if run.map({ !delegatedRuns.contains($0) }) ?? true { liveText[event.jobID] = nil }
+            if run.map({ !delegatedRuns.contains($0) }) ?? true { endReply(event.jobID) }
         case .status:
-            if JobStatus(rawValue: event.text ?? "")?.isFinal == true { liveText[event.jobID] = nil }
+            if JobStatus(rawValue: event.text ?? "")?.isFinal == true { endReply(event.jobID) }
         case .approval:
+            requestEpoch += 1
             applyApproval(event)
         case .changes:
             Task { await loadChanges(event.jobID) }
         default:
             break
         }
-        var events = timelines[event.jobID, default: []]
-        if let id = event.id, events.contains(where: { $0.id == id }) { return }
-        events.append(event)
-        timelines[event.jobID] = events
+        timelines[event.jobID, default: []].append(event)
+        touch(event.jobID)
         if let run, let line = RunTranscript.line(for: event, streamed: streamedRuns.contains(run)) {
-            transcripts[run, default: ""] += line
+            flushTranscript(run)
+            transcript(run, jobID: event.jobID).append(line)
         }
-        if [.status, .decision, .capsule, .proposal, .changes].contains(event.kind) { scheduleRefresh() }
+        switch event.kind {
+        case .status:
+            scheduleRefresh([.jobs, .status])
+            if JobStatus(rawValue: event.text ?? "")?.isFinal == true { trimMemory() }
+        case .decision: scheduleRefresh([.jobs, .decisions])
+        case .capsule, .changes: scheduleRefresh(.jobs)
+        case .proposal: scheduleRefresh(.memory)
+        default: break
+        }
+    }
+
+    // MARK: Streaming
+
+    /// The streamed reply of a job, drawn by the view that shows it.
+    func liveReply(_ jobID: String) -> LiveText {
+        if let live = replies[jobID] { return live }
+        let live = LiveText()
+        replies[jobID] = live
+        return live
+    }
+
+    /// What an agent run printed so far, as terminal text.
+    func transcript(_ run: String) -> LiveText {
+        if let live = transcripts[run] { return live }
+        let live = LiveText()
+        transcripts[run] = live
+        return live
+    }
+
+    private func transcript(_ run: String, jobID: String) -> LiveText {
+        runJobs[run] = jobID
+        return transcript(run)
+    }
+
+    private func stream(_ text: String, jobID: String, run: String?) {
+        if let run {
+            runJobs[run] = jobID
+            pendingTranscripts[run, default: ""] += RunTranscript.terminalText(text)
+            streamedRuns.insert(run)
+        }
+        if run.map({ !delegatedRuns.contains($0) }) ?? true { pendingReplies[jobID, default: ""] += text }
+        guard !flushScheduled else { return }
+        flushScheduled = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            flushStreams()
+        }
+    }
+
+    /// Draws the streamed text that piled up since the last batch.
+    private func flushStreams() {
+        flushScheduled = false
+        for (jobID, text) in pendingReplies { liveReply(jobID).append(text) }
+        for (run, text) in pendingTranscripts { transcript(run).append(text) }
+        pendingReplies.removeAll()
+        pendingTranscripts.removeAll()
+    }
+
+    /// A line from a stored event goes after the text the run streamed before it.
+    private func flushTranscript(_ run: String) {
+        if let text = pendingTranscripts.removeValue(forKey: run) { transcript(run).append(text) }
+    }
+
+    private func endReply(_ jobID: String) {
+        pendingReplies[jobID] = nil
+        replies[jobID]?.clear()
+    }
+
+    /// After a reconnect: streams cut off midway are dropped, and the timelines, terminals and
+    /// requests shown are loaded again from the engine.
+    private func resync() {
+        pendingReplies.removeAll()
+        for live in replies.values { live.clear() }
+        TerminalStreams.shared.resetAll()
+        let loaded = recentJobs
+        Task {
+            for jobID in loaded { await loadTimeline(jobID) }
+        }
+    }
+
+    /// Lets go of the timelines of finished jobs nobody looked at for a while; opening one loads it again.
+    private func trimMemory() {
+        guard recentJobs.count > Self.keptTimelines else { return }
+        let keep = Set(recentJobs.suffix(Self.keptTimelines)).union(jobs.filter { $0.status == .running }.map(\.id))
+        let selected: String? = if case .job(let id) = selection { id } else { nil }
+        for jobID in recentJobs where !keep.contains(jobID) && jobID != selected {
+            timelines[jobID] = nil
+            seenEvents[jobID] = nil
+            replies[jobID] = nil
+            changes[jobID] = nil
+        }
+        let dropped = Set(recentJobs).subtracting(timelines.keys)
+        for (run, jobID) in runJobs where dropped.contains(jobID) {
+            transcripts[run] = nil
+            runJobs[run] = nil
+            streamedRuns.remove(run)
+        }
+        recentJobs.removeAll { dropped.contains($0) }
+    }
+
+    private func touch(_ jobID: String) {
+        if recentJobs.last == jobID { return }
+        recentJobs.removeAll { $0 == jobID }
+        recentJobs.append(jobID)
     }
 
     private func applyApproval(_ event: Event) {
@@ -134,6 +282,7 @@ final class AppModel {
             onApproval?(approval)
         } else if let id = event.data?["approval"]?.string {
             approvals.removeAll { $0.id == id }
+            chosenAnswers[id] = nil
             onApprovalClosed?(id)
         }
     }
@@ -162,43 +311,81 @@ final class AppModel {
         terminals[event.jobID] = list
     }
 
-    /// Bursts of events (a decision, then a status) cause a single refresh.
-    private func scheduleRefresh() {
-        guard !refreshScheduled else { return }
-        refreshScheduled = true
+    /// Bursts of events (a decision, then a status) cause a single refresh of what they touched.
+    private func scheduleRefresh(_ parts: Refresh) {
+        let idle = refreshParts.isEmpty
+        refreshParts.formUnion(parts)
+        guard idle else { return }
         Task {
             try? await Task.sleep(for: .milliseconds(250))
-            refreshScheduled = false
-            await refresh()
+            let parts = refreshParts
+            refreshParts = []
+            await refresh(parts)
         }
     }
 
-    func refresh() async {
+    func refresh(_ parts: Refresh = .all) async {
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        let epoch = requestEpoch
         var jobsRequest = Request(op: .jobs)
         jobsRequest.limit = 200
         var decisionsRequest = Request(op: .decisions)
         decisionsRequest.limit = 200
         do {
-            async let jobs = link.call(jobsRequest).jobs
-            async let decisions = link.call(decisionsRequest).decisions
-            async let status = link.call(Request(op: .status)).status
-            async let proposals = link.call(Request(op: .proposals)).proposals
-            async let knowledge = link.call(Request(op: .knowledge)).knowledge
-            async let settings = link.call(Request(op: .settings)).settings
-            async let approvals = link.call(Request(op: .approvals)).approvals
-            async let questions = link.call(Request(op: .questions)).questions
-            self.jobs = try await jobs ?? []
-            self.decisions = try await decisions ?? []
-            self.status = try await status
-            self.proposals = try await proposals ?? []
-            self.knowledge = try await knowledge ?? []
-            self.settings = try await settings
-            self.approvals = try await approvals ?? []
-            self.questions = try await questions ?? []
+            async let jobs = parts.contains(.jobs) ? link.call(jobsRequest).jobs : nil
+            async let decisions = parts.contains(.decisions) ? link.call(decisionsRequest).decisions : nil
+            async let status = parts.contains(.status) ? link.call(Request(op: .status)).status : nil
+            async let proposals = parts.contains(.memory) ? link.call(Request(op: .proposals)).proposals : nil
+            async let knowledge = parts.contains(.memory) ? link.call(Request(op: .knowledge)).knowledge : nil
+            async let settings = parts.contains(.settings) ? link.call(Request(op: .settings)).settings : nil
+            async let approvals = parts.contains(.requests) ? link.call(Request(op: .approvals)).approvals : nil
+            async let questions = parts.contains(.requests) ? link.call(Request(op: .questions)).questions : nil
+            let fetched = try await (jobs: jobs, decisions: decisions, status: status, proposals: proposals,
+                                     knowledge: knowledge, settings: settings, approvals: approvals, questions: questions)
+            // A newer refresh is out and writes what it fetched; what only this one fetched comes again.
+            guard generation == refreshGeneration else {
+                scheduleRefresh(parts)
+                return
+            }
+            if parts.contains(.jobs) { self.jobs = fetched.jobs ?? [] }
+            if parts.contains(.decisions) { self.decisions = fetched.decisions ?? [] }
+            if parts.contains(.status) { self.status = fetched.status }
+            if parts.contains(.memory) {
+                self.proposals = fetched.proposals ?? []
+                self.knowledge = fetched.knowledge ?? []
+            }
+            if parts.contains(.settings) { self.settings = fetched.settings }
+            if parts.contains(.requests) {
+                // A request that opened or closed while the lists were out is newer than they are.
+                if epoch == requestEpoch {
+                    reconcile(approvals: fetched.approvals ?? [], questions: fetched.questions ?? [])
+                } else {
+                    scheduleRefresh(.requests)
+                }
+            }
             refreshError = nil
         } catch {
             refreshError = error.localizedDescription
         }
+    }
+
+    /// Takes a request off the screen as soon as the user answers it, so a second click has nothing to
+    /// answer; the engine's event confirms it, and a failed answer brings it back with a refresh.
+    func settle(request id: String, answer: ApprovalAnswer? = nil) {
+        if let answer { chosenAnswers[id] = answer }
+        approvals.removeAll { $0.id == id }
+        questions.removeAll { $0.id == id }
+    }
+
+    /// Takes the engine's lists of waiting requests, withdrawing the announcements of those gone.
+    private func reconcile(approvals fetched: [Approval], questions asked: [UserQuestion]) {
+        let closedApprovals = Set(approvals.map(\.id)).subtracting(fetched.map(\.id))
+        let closedQuestions = Set(questions.map(\.id)).subtracting(asked.map(\.id))
+        approvals = fetched
+        questions = asked
+        closedApprovals.forEach { onApprovalClosed?($0) }
+        closedQuestions.forEach { onQuestionClosed?($0) }
     }
 
     // MARK: Queries
@@ -219,8 +406,7 @@ final class AppModel {
     /// Whether the job opens as a Desk: the user's choice, or when agents worked on it in parallel.
     func showsDesk(_ jobID: String) -> Bool {
         if let choice = deskJobs[jobID] { return choice }
-        return !(terminals[jobID] ?? []).isEmpty
-            || timeline(jobID).contains { $0.kind == .run && $0.data?["role"]?.string == RunRole.conductor.rawValue }
+        return !(terminals[jobID] ?? []).isEmpty || conductedJobs.contains(jobID)
     }
 
     /// Folders of recent jobs, newest first, used to guess the project from a window title.
@@ -239,6 +425,11 @@ final class AppModel {
         let storedIDs = Set(stored.compactMap(\.id))
         let pending = timeline(id).filter { $0.id.map { !storedIDs.contains($0) } ?? true }
         timelines[id] = stored + pending
+        seenEvents[id] = storedIDs.union(pending.compactMap(\.id))
+        if stored.contains(where: { $0.kind == .run && $0.data?["role"]?.string == RunRole.conductor.rawValue }) {
+            conductedJobs.insert(id)
+        }
+        touch(id)
         if let job = response.job { upsert(job) }
         rebuildTranscripts(stored)
         await loadTerminals(id)
@@ -279,7 +470,7 @@ final class AppModel {
             request.destination = destination
             do {
                 _ = try await link.call(request)
-                await refresh()
+                await refresh(.decisions)
             } catch {
                 actionError = "Could not save the correction: \(error.localizedDescription)"
             }
@@ -314,7 +505,7 @@ final class AppModel {
             } catch {
                 actionError = "Could not \(approve ? "save" : "discard") the memory: \(error.localizedDescription)"
             }
-            await refresh()
+            await refresh(.memory)
         }
     }
 
@@ -329,7 +520,7 @@ final class AppModel {
             } catch {
                 actionError = "Could not delete it: \(error.localizedDescription)"
             }
-            await refresh()
+            await refresh(.memory)
         }
     }
 
@@ -357,7 +548,7 @@ final class AppModel {
         Task {
             for delay in [3, 8, 15] {
                 try? await Task.sleep(for: .seconds(delay))
-                await refresh()
+                await refresh(.status)
                 if status?.omlxOnline == true { return }
             }
         }
@@ -368,7 +559,7 @@ final class AppModel {
         var request = Request(op: .setOpenRouterKey)
         request.secret = key
         settings = try await link.call(request).settings
-        await refresh()
+        await refresh([.settings, .status])
     }
 
     func transcribe(_ wav: Data) async throws -> String {
@@ -402,9 +593,12 @@ final class AppModel {
                 if event.data?["role"]?.string == RunRole.delegate.rawValue { delegatedRuns.insert(run) }
             }
             guard let run = event.data?["run"]?.string ?? open, transcripts[run] == nil else { continue }
-            if let line = RunTranscript.line(for: event, streamed: false) { rebuilt[run, default: ""] += line }
+            if let line = RunTranscript.line(for: event, streamed: false) {
+                rebuilt[run, default: ""] += line
+                runJobs[run] = event.jobID
+            }
         }
-        transcripts.merge(rebuilt) { current, _ in current }
+        for (run, text) in rebuilt { transcript(run).append(text) }
     }
 
     func setTerminals(_ list: [TerminalInfo], for jobID: String) {

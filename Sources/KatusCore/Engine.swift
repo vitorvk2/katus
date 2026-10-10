@@ -36,27 +36,48 @@ public struct EngineStatus: Codable, Sendable {
     public var gatekeeper: OnDeviceModel?
 }
 
-/// Caps how many CLI agents run at once; each one is a heavy process.
+/// Caps how many CLI agents run at once; each one is a heavy process. A run stopped while it
+/// waits for a slot leaves the queue at once instead of starting late.
 actor Limiter {
     private var available: Int
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
 
     init(_ slots: Int) { available = max(1, slots) }
 
-    func acquire() async {
+    func acquire() async throws {
         if available > 0 {
             available -= 1
             return
         }
-        await withCheckedContinuation { waiters.append($0) }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await queue(id)
+        } onCancel: {
+            Task { await self.leave(id) }
+        }
+    }
+
+    private func queue(_ id: UUID) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            if Task.isCancelled {
+                continuation.resume(throwing: CancellationError())
+            } else {
+                waiters.append((id, continuation))
+            }
+        }
     }
 
     func release() {
         if waiters.isEmpty {
             available += 1
         } else {
-            waiters.removeFirst().resume()
+            waiters.removeFirst().continuation.resume()
         }
+    }
+
+    private func leave(_ id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 }
 
@@ -72,7 +93,10 @@ public actor Engine {
     private let capsules: CapsuleWriter
     public nonisolated let memory: MemoryService
     private var agents: [Destination: any Agent]
+    /// Slots for the agents answering the user, and apart from them for delegated agents: a conductor
+    /// holds its slot while it waits for its subtasks, which would never start if they shared it.
     private let limiter: Limiter
+    private let delegateLimiter: Limiter
     private let omlx: OpenAIClient
     private let openRouterURL: URL
     private var openRouterKey: String?
@@ -90,10 +114,16 @@ public actor Engine {
     /// The run answering the user in each job (not a delegated one).
     private var mainRuns: [String: String] = [:]
     private var delegations: [String: Delegation] = [:]
+    /// Jobs whose conductor is waiting on its subtasks (`wait_for`), which is not being stuck.
+    private var waitingConductors: [String: Int] = [:]
     private var delegationTasks: [String: Task<Void, Never>] = [:]
     private var delegationSessions: [String: String] = [:]
     private var delegationWorktrees: [String: Worktree] = [:]
     private var terminals: [String: TerminalSession] = [:]
+    /// Terminals the user closed that are still exiting; they are forgotten once they do.
+    private var dismissedTerminals: Set<String> = []
+    /// Finished terminals kept for their output, oldest dropped first.
+    static let keptTerminals = 24
 
     public init(config: Config, store: Store) throws {
         guard let omlxURL = URL(string: config.omlx.url), let openRouterURL = URL(string: config.openrouterURL) else {
@@ -118,6 +148,7 @@ public actor Engine {
         self.router = Router(routing: config.routing, gatekeeper: Gatekeeper(client: omlx, model: config.models.gatekeeper))
         self.capsules = CapsuleWriter(client: omlx, model: config.models.local)
         self.limiter = Limiter(config.maxConcurrentAgents)
+        self.delegateLimiter = Limiter(config.maxConcurrentAgents)
         self.worktrees = Worktrees(root: config.worktreeRoot)
         self.toolGuard = Guard(classifier: GuardClassifier(client: omlx, gemma: config.models.gatekeeper))
         self.memory = try MemoryService(config: config.memory, store: store, indexPath: Paths.base.appending(path: "memory.sqlite"),
@@ -177,6 +208,30 @@ public actor Engine {
         await memory.start()
     }
 
+    /// Tidies up after an engine that stopped mid-turn: the jobs it left running say so in their
+    /// timeline, and worktrees of delegated agents that never finished are removed.
+    public func recover(interrupted: [String]) async {
+        for jobID in interrupted {
+            await record(Event(jobID: jobID, kind: .warning, text: "The engine restarted while this job was running, so it stopped."))
+            await record(Event(jobID: jobID, kind: .status, text: JobStatus.failed.rawValue))
+        }
+        let parents = ((try? store.jobsWithWorktree()) ?? []).compactMap(\.worktree)
+        let swept = await worktrees.sweepChildren(of: parents)
+        if swept > 0 { Log.info("removed \(swept) worktree(s) delegated agents left behind") }
+    }
+
+    /// Stops the work in progress before the engine exits (launchd sends SIGTERM on logout and when
+    /// the engine is reinstalled): the turns end as cancelled, and the agents and terminals stop with
+    /// everything they started, so nothing keeps working without its guard.
+    public func shutdown(grace: Duration = .seconds(3)) async {
+        for task in runs.values { task.cancel() }
+        for task in delegationTasks.values { task.cancel() }
+        let clock = ContinuousClock()
+        let deadline = clock.now + grace
+        while !runs.isEmpty, clock.now < deadline { try? await Task.sleep(for: .milliseconds(100)) }
+        ProcessTree.stopAll(grace: 2)
+    }
+
     static let memoryInstructions = """
     Long-term memory: the katus tools reach the user's notes (their Obsidian vault), what agents learned before, \
     and summaries of earlier jobs. Call memory_search before assuming facts about the user, their projects or earlier work, \
@@ -208,9 +263,12 @@ public actor Engine {
             job.updatedAt = .now
         }
         try store.save(job)
-        await record(Event(jobID: job.id, kind: .status, text: JobStatus.running.rawValue))
+        // The run is taken before anything suspends, so a second submit for the job is refused.
         let snapshot = job
-        runs[job.id] = Task { await self.runTurn(snapshot, submission) }
+        runs[job.id] = Task {
+            await self.record(Event(jobID: snapshot.id, kind: .status, text: JobStatus.running.rawValue))
+            await self.runTurn(snapshot, submission)
+        }
         return job
     }
 
@@ -350,7 +408,7 @@ public actor Engine {
     }
 
     private func wasOrchestrated(_ jobID: String) -> Bool {
-        ((try? store.events(of: jobID)) ?? []).contains { $0.kind == .run && $0.data?["role"]?.string == RunRole.conductor.rawValue }
+        ((try? store.events(of: jobID, kind: .run)) ?? []).contains { $0.data?["role"]?.string == RunRole.conductor.rawValue }
     }
 
     /// A reply that ends by asking the user something (skills often do) waits on them like a question:
@@ -407,6 +465,8 @@ public actor Engine {
         /// Delegated runs work in their own folder and keep their session off the job's.
         var workdir: URL?
         var delegated = false
+        /// The run's processes, to wait for them once it is over (a retry adds its own).
+        var lifetime = AgentLifetime()
     }
 
     struct RunOutcome: Sendable {
@@ -459,16 +519,27 @@ public actor Engine {
         }
         let request = AgentRequest(prompt: spec.prompt, system: system, cwd: try spec.workdir ?? workingDirectory(job),
                                    session: session, model: model, history: history, tools: tools,
-                                   review: review, ask: ask, inbox: inbox, effort: spec.effort)
+                                   review: review, ask: ask, inbox: inbox, effort: spec.effort, lifetime: spec.lifetime)
+        let ended: Result<AgentResult, Error>
+        let current = spec
         do {
-            let result = try await tracked(spec, model: model, jobID: jobID) {
-                try await gated(destination) {
-                    try await self.consume(agent.run(request), jobID: jobID, destination: destination, run: run,
-                                           delegated: spec.delegated)
+            ended = .success(try await tracked(current, model: model, jobID: jobID) {
+                try await gated(destination, delegated: current.delegated, lifetime: current.lifetime) {
+                    try await self.watched(current, jobID: jobID) {
+                        try await self.consume(agent.run(request), jobID: jobID, destination: destination, run: run,
+                                               delegated: current.delegated)
+                    }
                 }
-            }
+            })
+        } catch {
+            ended = .failure(error)
+        }
+        // Whatever the run still asked the user is moot once it is over.
+        await closeRequests(of: run)
+        switch ended {
+        case .success(let result):
             return RunOutcome(reply: result.reply, destination: destination, session: result.session)
-        } catch let error as AgentError where error.rateLimited && spec.allowFallback {
+        case .failure(let error as AgentError) where error.rateLimited && spec.allowFallback && !Task.isCancelled:
             guard let (next, nextModel) = fallback(for: destination) else { throw error }
             await record(Event(jobID: jobID, kind: .warning, destination: destination,
                                text: "\(destination.rawValue) hit a rate limit, retrying on \(next.rawValue)",
@@ -482,6 +553,62 @@ public actor Engine {
             retry.id = Job.newID()
             retry.resume = nil
             return try await runAgent(retry, jobID: jobID)
+        case .failure(let error):
+            throw error
+        }
+    }
+
+    /// Runs a CLI agent's turn next to a watchdog. An agent that prints nothing for `agentIdleMinutes`,
+    /// while it waits neither on the user nor on its subtasks, is stuck: it would hold its slot and its
+    /// job until someone noticed. The watchdog stops it, and the turn fails saying why.
+    private func watched<T: Sendable>(_ spec: RunSpec, jobID: String,
+                                      _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+        guard spec.destination.isCLI, config.agentIdleMinutes > 0 else { return try await body() }
+        return try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await body() }
+            group.addTask {
+                try await self.watch(spec, jobID: jobID)
+                throw CancellationError()
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { throw CancellationError() }
+            return first
+        }
+    }
+
+    private func watch(_ spec: RunSpec, jobID: String) async throws {
+        let minutes = config.agentIdleMinutes
+        let lifetime = spec.lifetime
+        lifetime.touch()
+        while true {
+            try await Task.sleep(for: .seconds(15))
+            // Waiting counts as alive, and the agent gets a whole window again once the wait is over.
+            if await isWaiting(run: spec.id, role: spec.role, jobID: jobID) {
+                lifetime.touch()
+                continue
+            }
+            if lifetime.silence > .seconds(minutes * 60) {
+                let span = minutes == 1 ? "1 minute" : "\(minutes) minutes"
+                Log.warn("\(spec.destination.rawValue) run \(spec.id) of job \(jobID) was silent for \(span); stopping it")
+                throw AgentError(message: "\(spec.destination.rawValue) printed nothing for \(span) while it waited on nothing, "
+                    + "so Katus stopped it.")
+            }
+        }
+    }
+
+    private func isWaiting(run: String, role: RunRole, jobID: String) async -> Bool {
+        if await approvals.isWaiting(run: run) { return true }
+        if await questions.isWaiting(run: run) { return true }
+        return role == .conductor && (waitingConductors[jobID] ?? 0) > 0
+    }
+
+    /// Expires the approvals and questions an agent run left open, so no card waits on a run that ended.
+    private func closeRequests(of run: String) async {
+        for approval in await approvals.expireAll(run: run, with: .expired) {
+            await recordApproval(approval, state: ApprovalAnswer.expired.rawValue)
+        }
+        for question in await questions.expireAll(run: run, with: nil) {
+            await recordQuestion(question, answers: nil)
         }
     }
 
@@ -518,17 +645,20 @@ public actor Engine {
         }
     }
 
-    private func gated<T: Sendable>(_ destination: Destination, _ body: () async throws -> T) async throws -> T {
+    /// Runs a CLI agent in one of the limited slots. The slot is freed once the agent's processes are
+    /// gone, not when the run returns: a stopped CLI winds down for a few seconds after that.
+    private func gated<T: Sendable>(_ destination: Destination, delegated: Bool, lifetime: AgentLifetime,
+                                    _ body: () async throws -> T) async throws -> T {
         guard destination.isCLI else { return try await body() }
-        await limiter.acquire()
-        do {
-            let value = try await body()
-            await limiter.release()
-            return value
-        } catch {
-            await limiter.release()
-            throw error
+        let slots = delegated ? delegateLimiter : limiter
+        try await slots.acquire()
+        defer {
+            Task {
+                await lifetime.ended()
+                await slots.release()
+            }
         }
+        return try await body()
     }
 
     private struct AgentResult: Sendable {
@@ -636,6 +766,11 @@ public actor Engine {
         if destination.isCLI {
             if let parentTree = job.worktree {
                 let child = try await worktrees.prepareChild(of: parentTree, runID: id, title: name)
+                // The turn may have ended while git worked; a subtask started now would outlive it.
+                guard runs[jobID] != nil else {
+                    await worktrees.removeChild(child)
+                    throw KatusError("The job is not running.")
+                }
                 delegationWorktrees[id] = child
                 delegation.branch = child.branch
                 workdir = child.directory
@@ -643,6 +778,7 @@ public actor Engine {
                 workdir = try workingDirectory(job)
             }
         }
+        guard runs[jobID] != nil else { throw KatusError("The job is not running.") }
         delegations[id] = delegation
         let spec = RunSpec(destination: destination, prompt: task, effort: effort, parent: parent ?? mainRuns[jobID],
                            role: .delegate, id: id, title: name, workdir: workdir, delegated: true)
@@ -662,12 +798,16 @@ public actor Engine {
             state = Task.isCancelled || error is CancellationError ? .cancelled : .failed
             failure = error.localizedDescription
         }
-        // Commit what it changed, so the conductor can merge the branch.
+        // Commit what it changed, so the conductor can merge the branch, once the agent is gone (so
+        // nothing lands after the commit) and outside this task: a stopped subtask keeps its work too.
         if let child = delegationWorktrees[spec.id] {
-            _ = try? await worktrees.commitAll(child, message: spec.title ?? "Katus subtask")
-            if let changes = try? await worktrees.changes(child), !changes.isEmpty {
-                delegations[spec.id]?.changes = changes.summary
-            }
+            await spec.lifetime.ended()
+            let worktrees = worktrees
+            let summary = await Task {
+                _ = try? await worktrees.commitAll(child, message: spec.title ?? "Katus subtask")
+                return (try? await worktrees.changes(child)).flatMap { $0.isEmpty ? nil : $0.summary }
+            }.value
+            if let summary { delegations[spec.id]?.changes = summary }
         }
         delegations[spec.id]?.state = state
         delegations[spec.id]?.reply = reply
@@ -678,6 +818,11 @@ public actor Engine {
 
     /// Waits until the given delegations (all of the job's, when empty) finish or the time runs out.
     public func waitForDelegations(jobID: String, ids: [String], timeout: Int) async -> [Delegation] {
+        waitingConductors[jobID, default: 0] += 1
+        defer {
+            waitingConductors[jobID, default: 1] -= 1
+            if waitingConductors[jobID] == 0 { waitingConductors[jobID] = nil }
+        }
         let deadline = Date.now.addingTimeInterval(TimeInterval(max(1, timeout)))
         func selected() -> [Delegation] {
             let mine = delegations.values.filter { $0.jobID == jobID }
@@ -698,7 +843,7 @@ public actor Engine {
     public func message(delegation id: String, text: String) async throws {
         guard let delegation = delegations[id] else { throw KatusError("No agent \(id) in this job.") }
         if delegation.state == .running {
-            guard inboxes[id]?.post(text) == true else { throw KatusError("Agent \(id) cannot take messages right now.") }
+            guard await inboxes[id]?.post(text) == true else { throw KatusError("Agent \(id) cannot take messages right now.") }
             await record(Event(jobID: delegation.jobID, kind: .steer, text: text, data: .object(["run": .string(id)])))
             return
         }
@@ -754,12 +899,20 @@ public actor Engine {
             ])))
         }, onExit: { finished in
             sink.finish()
-            Task { await self.recordTerminal(finished, state: "exited") }
+            Task { await self.terminalExited(finished) }
         })
         terminals[info.id] = session
         session.start(environment: SystemEnv.forChildren())
         await recordTerminal(info, state: "opened")
         return info
+    }
+
+    private func terminalExited(_ info: TerminalInfo) async {
+        await recordTerminal(info, state: "exited")
+        if dismissedTerminals.remove(info.id) != nil { terminals[info.id] = nil }
+        // Finished terminals keep their output for the app and the conductor, up to a point.
+        let finished = terminals.values.map(\.snapshot).filter { !$0.running }.sorted { $0.startedAt < $1.startedAt }
+        for old in finished.dropLast(Self.keptTerminals) { terminals[old.id] = nil }
     }
 
     private func recordTerminal(_ info: TerminalInfo, state: String) async {
@@ -796,8 +949,16 @@ public actor Engine {
         return (session.snapshot, session.text(lines: lines))
     }
 
-    public func closeTerminal(_ id: String) throws {
-        try terminal(id).terminate()
+    /// Stops the terminal. Dismissing also forgets it, as closing its tile does.
+    public func closeTerminal(_ id: String, dismiss: Bool = false) throws {
+        let session = try terminal(id)
+        guard dismiss else { return session.terminate() }
+        if session.snapshot.running {
+            dismissedTerminals.insert(id)
+            session.terminate()
+        } else {
+            terminals[id] = nil
+        }
     }
 
     /// Continues an agent's session by hand: its interactive CLI, resumed in a terminal of the job.
@@ -863,7 +1024,7 @@ public actor Engine {
     }
 
     func guardContext(_ job: Job) -> GuardContext {
-        let request = (try? store.events(of: job.id))?.last { $0.kind == .input }?.text ?? ""
+        let request = (try? store.lastEvent(of: job.id, kind: .input))??.text ?? ""
         let workdir = (try? workingDirectory(job))?.path ?? job.cwd ?? Paths.jobFolder(job.id).path
         let policy = FolderPolicy.resolve((try? store.folderRules()) ?? [], folder: job.cwd)
         return GuardContext(request: request, folder: job.worktree != nil ? job.cwd : nil, workdir: workdir, policy: policy)
@@ -982,7 +1143,7 @@ public actor Engine {
 
     /// Sends a message to the agent working on the job right now. False when none is running.
     public func steer(_ jobID: String, text: String) async -> Bool {
-        guard let run = mainRuns[jobID], let inbox = inboxes[run], inbox.post(text) else { return false }
+        guard let run = mainRuns[jobID], let inbox = inboxes[run], await inbox.post(text) else { return false }
         await record(Event(jobID: jobID, kind: .steer, text: text))
         return true
     }
@@ -1048,7 +1209,7 @@ public actor Engine {
         }
         guard let changes = try? await worktrees.changes(worktree), !changes.isEmpty else { return }
         // A turn that changed nothing new does not repeat the same summary.
-        let last = (try? store.events(of: jobID))?.last { $0.kind == .changes }
+        let last = (try? store.lastEvent(of: jobID, kind: .changes)) ?? nil
         if last?.data?["action"]?.string == "changed", last?.text == changes.summary { return }
         await recordChanges(jobID, worktree: worktree, action: "changed", text: changes.summary, extra: [
             "files": .number(Double(changes.files.count)),

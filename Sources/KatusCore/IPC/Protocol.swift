@@ -101,6 +101,8 @@ public struct Request: Codable, Sendable {
     public var bytes: String?
     public var cols: Int?
     public var rows: Int?
+    /// `closeTerminal` also forgets the terminal, as closing its tile does; otherwise it only stops.
+    public var dismiss: Bool?
 
     public init(op: Operation) { self.op = op }
 }
@@ -110,6 +112,8 @@ public enum ResponseKind: String, Codable, Sendable {
     case error
     case event
     case end
+    /// Sent on quiet subscriptions, so both sides notice when the other is gone.
+    case ping
 }
 
 public struct Response: Codable, Sendable {

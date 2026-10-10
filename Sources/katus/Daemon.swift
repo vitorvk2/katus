@@ -6,22 +6,67 @@ struct Daemon: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Run the engine in the foreground (launchd runs this).")
 
     func run() async throws {
+        try Paths.ensure()
+        // One engine at a time: two would share the database while only one is reachable.
+        guard EngineLock.take() else { throw KatusError("the engine is already running") }
         if (try? EngineClient()) != nil {
             throw KatusError("the engine is already running")
         }
-        try Paths.ensure()
+        Self.raiseDescriptorLimit()
         let config = try Config.load()
         let store = try Store()
         let interrupted = try store.failInterruptedJobs()
+        let ledger = Paths.base.appending(path: "children")
+        let leftovers = ProcessTree.stopLeftovers(in: ledger)
+        if leftovers > 0 { Log.warn("stopped \(leftovers) agent or terminal process(es) a previous engine left running") }
+        ProcessTree.keepLedger(at: ledger)
         let engine = try Engine(config: config, store: store)
         try EngineServer(engine: engine).start()
         Log.info("katus engine \(Engine.version) listening on \(Paths.socket.path)")
-        if interrupted > 0 { Log.warn("\(interrupted) job(s) were interrupted by the previous shutdown") }
+        if !interrupted.isEmpty { Log.warn("\(interrupted.count) job(s) were interrupted by the previous shutdown") }
         Task {
+            await engine.recover(interrupted: interrupted)
             await engine.warmUp()
             Log.info("gatekeeper ready (\(config.models.gatekeeper))")
         }
+        // A handler, not SIG_IGN: an ignored signal stays ignored in what the terminals start.
+        signal(SIGTERM) { _ in }
+        let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+        termination.setEventHandler {
+            Task {
+                Log.info("stopping: finishing the running jobs")
+                await engine.shutdown()
+                Darwin.exit(0)
+            }
+        }
+        termination.resume()
         while true { try await Task.sleep(for: .seconds(3600)) }
+    }
+}
+
+extension Daemon {
+    /// launchd starts the engine with room for 256 descriptors; agents' pipes, terminals and clients add up.
+    static func raiseDescriptorLimit() {
+        var limit = rlimit()
+        guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return }
+        limit.rlim_cur = min(limit.rlim_max, rlim_t(OPEN_MAX))
+        setrlimit(RLIMIT_NOFILE, &limit)
+    }
+}
+
+/// An exclusive lock on a file next to the socket, held for the engine's whole life.
+enum EngineLock {
+    nonisolated(unsafe) private static var descriptor: Int32 = -1
+
+    static func take() -> Bool {
+        let fd = open(Paths.base.appending(path: "engine.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return true }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            return false
+        }
+        descriptor = fd
+        return true
     }
 }
 

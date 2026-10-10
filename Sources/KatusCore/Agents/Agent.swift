@@ -50,21 +50,72 @@ public struct KatusTools: Sendable, Equatable {
 /// mid-turn. `post` returns false once the run can no longer take them.
 public final class AgentInbox: @unchecked Sendable {
     private let lock = NSLock()
-    private var handler: ((String) -> Bool)?
+    private var handler: (@Sendable (String) async -> Bool)?
 
     public init() {}
 
-    public func post(_ text: String) -> Bool {
-        lock.withLock { handler?(text) ?? false }
+    /// True once the agent took the message (Codex confirms it; Claude reads it from its input).
+    public func post(_ text: String) async -> Bool {
+        guard let handler = lock.withLock({ self.handler }) else { return false }
+        return await handler(text)
     }
 
     /// Called by the agent adapter while it can take messages.
-    func attach(_ handler: @escaping (String) -> Bool) {
+    func attach(_ handler: @escaping @Sendable (String) async -> Bool) {
         lock.withLock { self.handler = handler }
     }
 
     func detach() {
         lock.withLock { handler = nil }
+    }
+}
+
+/// Thrown by `withDeadline` when the time ran out.
+struct DeadlineExceeded: Error {}
+
+/// Runs `operation`, and gives up with `DeadlineExceeded` once `timeout` has passed; the operation is cancelled.
+func withDeadline<T: Sendable>(_ timeout: Duration, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask { try await operation() }
+        group.addTask {
+            try await Task.sleep(for: timeout)
+            throw DeadlineExceeded()
+        }
+        defer { group.cancelAll() }
+        guard let first = try await group.next() else { throw CancellationError() }
+        return first
+    }
+}
+
+/// The processes behind an agent run. A stopped run's CLI takes a few seconds to wind down
+/// (interrupt, then stdin closed, then signals); its slot and its folder wait for that.
+public final class AgentLifetime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waits: [@Sendable () async -> Void] = []
+    private var lastSign = ContinuousClock.now
+
+    public init() {}
+
+    /// The agent printed something: it is alive.
+    func touch() {
+        lock.withLock { lastSign = .now }
+    }
+
+    /// How long since the agent last printed anything.
+    var silence: Duration {
+        lock.withLock { ContinuousClock.now - lastSign }
+    }
+
+    func attach(_ wait: @escaping @Sendable () async -> Void) {
+        lock.withLock { waits.append(wait) }
+    }
+
+    /// Returns once every process the run started has exited, or after `limit`.
+    public func ended(limit: Duration = .seconds(15)) async {
+        let pending = lock.withLock { waits }
+        _ = try? await withDeadline(limit) {
+            for wait in pending { await wait() }
+        }
     }
 }
 
@@ -92,10 +143,13 @@ public struct AgentRequest: Sendable {
     public var inbox: AgentInbox?
     /// Reasoning effort, for agents that take it per turn (Codex).
     public var effort: Effort?
+    /// Told about each process the agent starts, so the engine can wait for it to be gone.
+    public var lifetime: AgentLifetime?
 
     public init(prompt: String, system: String? = nil, cwd: URL, session: String? = nil, model: String? = nil,
                 history: [ChatMessage] = [], jsonSchema: String? = nil, noTools: Bool = false, tools: KatusTools? = nil,
-                review: ToolReviewer? = nil, ask: QuestionAsker? = nil, inbox: AgentInbox? = nil, effort: Effort? = nil) {
+                review: ToolReviewer? = nil, ask: QuestionAsker? = nil, inbox: AgentInbox? = nil, effort: Effort? = nil,
+                lifetime: AgentLifetime? = nil) {
         self.prompt = prompt
         self.system = system
         self.cwd = cwd
@@ -109,6 +163,7 @@ public struct AgentRequest: Sendable {
         self.ask = ask
         self.inbox = inbox
         self.effort = effort
+        self.lifetime = lifetime
     }
 }
 
@@ -159,6 +214,7 @@ func runCLI<P: LineParser & Sendable>(
     cwd: URL,
     stdin: Data?,
     environment: [String: String] = [:],
+    lifetime: AgentLifetime? = nil,
     parser: P
 ) -> AsyncThrowingStream<AgentEvent, Error> {
     AsyncThrowingStream { continuation in
@@ -168,6 +224,7 @@ func runCLI<P: LineParser & Sendable>(
             var parser = parser
             do {
                 for try await line in lines {
+                    lifetime?.touch()
                     for event in try parser.parse(line) { continuation.yield(event) }
                 }
                 for event in try parser.finish() { continuation.yield(event) }

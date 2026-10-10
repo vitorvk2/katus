@@ -29,11 +29,15 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
 final class TerminalSession: @unchecked Sendable {
     /// Raw output kept for replay when a view attaches.
     static let backlogLimit = 1_000_000
+    /// Lines of text kept once the program is gone and its emulator is freed.
+    static let finalLines = 2000
 
     private let lock = NSLock()
     private var info: TerminalInfo
     private var process: LocalProcess!
-    private var emulator: Terminal!
+    /// Freed when the program exits (its scrollback can take megabytes); `finalText` keeps the end of it.
+    private var emulator: Terminal?
+    private var finalText = ""
     private var backlog = Data()
     private var sequence = 0
     private let queue: DispatchQueue
@@ -57,6 +61,8 @@ final class TerminalSession: @unchecked Sendable {
     }
 
     var snapshot: TerminalInfo { lock.withLock { info } }
+    /// The shell (or the command it became), for tests.
+    var pid: pid_t { process.shellPid }
     var id: String { info.id }
 
     /// Runs `command` through a login shell, so it finds what the user's terminal finds.
@@ -70,14 +76,22 @@ final class TerminalSession: @unchecked Sendable {
         let variables = env.map { "\($0.key)=\($0.value)" }
         // SwiftTerm forks without closing the engine's descriptors (database, pipes, sockets),
         // so they are all marked to close when the shell starts.
-        for fd in 3..<min(getdtablesize(), 4096) { UnixSocket.closeOnExec(fd) }
+        for fd in 3..<min(getdtablesize(), 10_240) { UnixSocket.closeOnExec(fd) }
+        // Terminals start from the engine's pool threads, which block signals, and a child keeps its
+        // parent's blocked signals across exec: everything run in the terminal would ignore SIGTERM
+        // and friends. The thread's mask is cleared while the shell is forked.
+        var none = sigset_t(), blocked = sigset_t()
+        sigemptyset(&none)
+        pthread_sigmask(SIG_SETMASK, &none, &blocked)
         process.startProcess(executable: "/bin/zsh", args: info.command.isEmpty ? ["-l"] : ["-l", "-c", info.command],
                              environment: variables, currentDirectory: info.cwd)
+        pthread_sigmask(SIG_SETMASK, &blocked, nil)
         let pid = process.shellPid
         guard pid > 0 else {
             exited(nil)
             return
         }
+        ProcessTree.track(pid, stopSignal: SIGHUP)
         // SwiftTerm arms its own exit monitor before giving it a handler, so a command that ends at once
         // can go unnoticed. This one has its handler first, and a check right after catches an early exit.
         let monitor = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
@@ -93,6 +107,7 @@ final class TerminalSession: @unchecked Sendable {
         let result = waitpid(pid, &status, WNOHANG)
         guard result == pid || (result == -1 && errno == ECHILD) else { return }
         let code: Int32? = result == pid && status & 0x7f == 0 ? (status >> 8) & 0xff : nil
+        ProcessTree.untrack(pid)
         monitor?.cancel()
         queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.exited(code) }
     }
@@ -104,7 +119,7 @@ final class TerminalSession: @unchecked Sendable {
     func resize(cols: Int, rows: Int) {
         guard cols > 0, rows > 0 else { return }
         queue.async { [self] in
-            emulator.resize(cols: cols, rows: rows)
+            emulator?.resize(cols: cols, rows: rows)
             var size = winsize(ws_row: UInt16(rows), ws_col: UInt16(cols), ws_xpixel: 0, ws_ypixel: 0)
             if process.running { _ = ioctl(process.childfd, TIOCSWINSZ, &size) }
         }
@@ -117,33 +132,37 @@ final class TerminalSession: @unchecked Sendable {
 
     /// The last `lines` lines of the screen and scrollback, as plain text.
     func text(lines: Int) -> String {
-        queue.sync {
-            let all = String(decoding: emulator.getBufferAsData(), as: UTF8.self)
-            let rows = all.split(separator: "\n", omittingEmptySubsequences: false)
-            var trimmed = rows[...]
-            while let last = trimmed.last, last.trimmingCharacters(in: .whitespaces).isEmpty { trimmed = trimmed.dropLast() }
-            return trimmed.suffix(lines).joined(separator: "\n")
+        queue.sync { screenText(lines: lines) }
+    }
+
+    /// Runs on `queue`.
+    private func screenText(lines: Int) -> String {
+        guard let emulator else {
+            return finalText.split(separator: "\n", omittingEmptySubsequences: false).suffix(lines).joined(separator: "\n")
         }
+        let all = String(decoding: emulator.getBufferAsData(), as: UTF8.self)
+        let rows = all.split(separator: "\n", omittingEmptySubsequences: false)
+        var trimmed = rows[...]
+        while let last = trimmed.last, last.trimmingCharacters(in: .whitespaces).isEmpty { trimmed = trimmed.dropLast() }
+        return trimmed.suffix(lines).joined(separator: "\n")
     }
 
     /// Hangs up, as closing a terminal window does: interactive shells ignore SIGTERM but end on
-    /// SIGHUP, and pass it to what they run. Anything still alive a second later is killed.
+    /// SIGHUP. What the shell started gets it too, and anything still alive a second later is killed.
     func terminate() {
-        guard process.running else { return }
-        let pid = process.shellPid
-        kill(pid, SIGHUP)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [weak self] in
-            guard let self, self.snapshot.running else { return }
-            kill(pid, SIGKILL)
-        }
+        guard snapshot.running else { return }
+        ProcessTree.stop(process.shellPid, signal: SIGHUP, grace: 1)
     }
 
     fileprivate func received(_ bytes: ArraySlice<UInt8>) {
-        emulator.feed(buffer: bytes)
+        emulator?.feed(buffer: bytes)
         let data = Data(bytes)
         let number: Int = lock.withLock {
             backlog.append(data)
-            if backlog.count > Self.backlogLimit { backlog = backlog.suffix(Self.backlogLimit / 2) }
+            // A copy, not a slice: a slice would keep the whole buffer alive and growing.
+            if backlog.count > Self.backlogLimit {
+                backlog = backlog.subdata(in: (backlog.endIndex - Self.backlogLimit / 2)..<backlog.endIndex)
+            }
             sequence += 1
             return sequence
         }
@@ -158,11 +177,18 @@ final class TerminalSession: @unchecked Sendable {
             info.exitCode = code
             return info
         }
-        if let ended { onExit(ended) }
+        guard let ended else { return }
+        queue.async { [self] in
+            finalText = screenText(lines: Self.finalLines)
+            emulator = nil
+            // SwiftTerm closes the pseudo terminal only when told to; the shell is already gone.
+            process.terminate()
+        }
+        onExit(ended)
     }
 
     fileprivate func windowSize() -> winsize {
-        winsize(ws_row: UInt16(emulator.rows), ws_col: UInt16(emulator.cols), ws_xpixel: 0, ws_ypixel: 0)
+        winsize(ws_row: UInt16(emulator?.rows ?? 36), ws_col: UInt16(emulator?.cols ?? 120), ws_xpixel: 0, ws_ypixel: 0)
     }
 
     fileprivate func answer(_ data: ArraySlice<UInt8>) {

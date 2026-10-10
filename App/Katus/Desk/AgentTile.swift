@@ -28,7 +28,7 @@ struct AgentTile: View {
             RunClock(run: run).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
             controls
         } content: {
-            TranscriptTerminal(transcript: model.transcripts[run.id] ?? "")
+            RunTranscriptView(transcript: model.transcript(run.id))
                 .padding(.leading, 8)
                 .padding(.vertical, 4)
                 .frame(minHeight: 90)
@@ -69,6 +69,15 @@ struct AgentTile: View {
                 .help("Continue this session yourself in a terminal")
         }
         FocusButton(id: DeskTile.agent(run).id, focused: $focused)
+    }
+}
+
+/// The run's transcript. Only this view reads it, so what the agent prints redraws its terminal alone.
+private struct RunTranscriptView: View {
+    let transcript: LiveText
+
+    var body: some View {
+        TranscriptTerminal(transcript: transcript.value)
     }
 }
 

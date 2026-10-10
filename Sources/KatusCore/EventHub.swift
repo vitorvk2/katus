@@ -26,9 +26,15 @@ public actor EventHub {
         subscribers[id] = nil
     }
 
+    /// A subscriber too far behind to keep up loses its subscription rather than events here and there:
+    /// it reconnects and loads what it missed, instead of going on with holes it cannot see.
     public func publish(_ event: Event) {
-        for (_, s) in subscribers where s.jobID == nil || s.jobID == event.jobID {
-            s.continuation.yield(event)
+        for (id, s) in subscribers where s.jobID == nil || s.jobID == event.jobID {
+            if case .dropped = s.continuation.yield(event) {
+                Log.warn("a client fell behind on the event stream; it will reconnect")
+                s.continuation.finish()
+                subscribers[id] = nil
+            }
         }
     }
 }

@@ -148,17 +148,33 @@ public actor MemoryService {
         guard localModels else { return }
         if let paused = embeddingsPausedUntil, paused > .now { return }
         while let batch = try? index.pendingEmbeddings(limit: 32), !batch.isEmpty {
+            // Long chunks are cut: the embedding model's window is small and the start says what it is about.
             let inputs = batch.map { chunk in
-                "title: \(chunk.title) | text: " + (chunk.heading.isEmpty ? "" : chunk.heading + "\n") + chunk.text
+                CapsuleWriter.clip("title: \(chunk.title) | text: " + (chunk.heading.isEmpty ? "" : chunk.heading + "\n") + chunk.text, 2000)
             }
             do {
                 let computed = try await client.embed(model: embeddingModel, inputs: inputs)
                 try index.setEmbeddings(zip(batch, computed).map { ($0.id, Self.normalized($1)) })
                 vectors = nil
             } catch {
-                Log.warn("embeddings unavailable, searching by text only for now: \(error.localizedDescription)")
-                embeddingsPausedUntil = Date.now.addingTimeInterval(600)
-                return
+                // One chunk the server rejects must not hold back every chunk after it: one at a time,
+                // the ones that fail get an empty vector and are found by text only.
+                var done: [(id: Int64, vector: [Float])] = []
+                var rejected: [Int64] = []
+                for (chunk, input) in zip(batch, inputs) {
+                    if let vector = try? await client.embed(model: embeddingModel, inputs: [input]).first {
+                        done.append((chunk.id, Self.normalized(vector)))
+                    } else {
+                        rejected.append(chunk.id)
+                    }
+                }
+                guard !done.isEmpty else {
+                    Log.warn("embeddings unavailable, searching by text only for now: \(error.localizedDescription)")
+                    embeddingsPausedUntil = Date.now.addingTimeInterval(600)
+                    return
+                }
+                try? index.setEmbeddings(done + rejected.map { ($0, []) })
+                vectors = nil
             }
         }
     }

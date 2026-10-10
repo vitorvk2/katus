@@ -25,11 +25,25 @@ nonisolated struct EngineLink: Sendable {
                     do {
                         let client = try EngineClient()
                         try client.send(Request(op: .subscribe))
+                        // The engine pings a quiet stream every 15 s: longer silence means it is stuck or
+                        // gone, and the subscription starts over.
+                        let heard = Heartbeat()
+                        let watchdog = Task {
+                            while !Task.isCancelled {
+                                try? await Task.sleep(for: .seconds(5))
+                                if heard.silence > .seconds(45) {
+                                    client.close()
+                                    return
+                                }
+                            }
+                        }
+                        defer { watchdog.cancel() }
                         for try await response in client.responses() {
+                            heard.beat()
                             switch response.kind {
                             case .ok: continuation.yield(.connected)
                             case .event: if let event = response.event { continuation.yield(.event(event)) }
-                            case .error, .end: break
+                            case .ping, .error, .end: break
                             }
                         }
                         client.close()
@@ -64,10 +78,24 @@ nonisolated struct EngineLink: Sendable {
                 if event.kind == .error { throw KatusError(event.text ?? "the job failed") }
             case .end:
                 return reply
-            case .ok:
+            case .ok, .ping:
                 continue
             }
         }
         return reply
+    }
+}
+
+/// When the subscription last heard from the engine.
+private nonisolated final class Heartbeat: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = ContinuousClock.now
+
+    func beat() {
+        lock.withLock { last = .now }
+    }
+
+    var silence: Duration {
+        lock.withLock { ContinuousClock.now - last }
     }
 }

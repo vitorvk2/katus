@@ -53,3 +53,17 @@ import Testing
         #expect(merged["nested"]?["y"]?.int == 3)
     }
 }
+
+@Suite struct CapsuleTests {
+    @Test func shortPortugueseIsReadAsPortuguese() {
+        #expect(CapsuleWriter.language(of: "diga oi\nOi, Ana.") == "Portuguese")
+        #expect(CapsuleWriter.language(of: "Fix the pagination bug in the API and add a test for it.") == "English")
+    }
+
+    @Test func aCutOffCapsuleKeepsThePreviousOne() throws {
+        #expect(throws: KatusError.self) { try CapsuleWriter.checked(title: "x", capsule: "- **Goal:** Ma") }
+        let long = "- **Goal:** " + String(repeating: "a", count: 5000)
+        let (_, capsule) = try CapsuleWriter.checked(title: "Corrigir paginação", capsule: long)
+        #expect(capsule.count <= CapsuleWriter.capsuleLimit + 10)
+    }
+}

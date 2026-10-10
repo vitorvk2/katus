@@ -17,7 +17,9 @@ public final class EngineClient: @unchecked Sendable {
             let task = Task {
                 do {
                     for try await line in connection.lines() {
-                        continuation.yield(try Wire.decoder.decode(Response.self, from: Data(line.utf8)))
+                        // A line this build cannot read (a newer engine's event) is skipped, not fatal.
+                        guard let response = try? Wire.decoder.decode(Response.self, from: Data(line.utf8)) else { continue }
+                        continuation.yield(response)
                     }
                     continuation.finish()
                 } catch {
@@ -28,14 +30,31 @@ public final class EngineClient: @unchecked Sendable {
         }
     }
 
-    /// Sends one request and returns its single reply.
-    public func call(_ request: Request) async throws -> Response {
+    /// Sends one request and returns its single reply, giving up when the engine does not answer in time.
+    public func call(_ request: Request, timeout: Duration? = nil) async throws -> Response {
         try send(request)
-        for try await response in responses() {
-            if response.kind == .error { throw KatusError(response.error ?? "engine error") }
-            return response
+        let limit = timeout ?? Self.deadline(for: request)
+        do {
+            return try await withDeadline(limit) { [self] in
+                for try await response in responses() where response.kind != .ping {
+                    if response.kind == .error { throw KatusError(response.error ?? "engine error") }
+                    return response
+                }
+                throw KatusError("engine closed the connection")
+            }
+        } catch is DeadlineExceeded {
+            close()
+            throw KatusError("the engine did not answer \(request.op.rawValue) within \(limit)")
         }
-        throw KatusError("engine closed the connection")
+    }
+
+    /// How long a request may take: most answer at once; some wait on git, a model or other agents.
+    static func deadline(for request: Request) -> Duration {
+        switch request.op {
+        case .waitDelegations: .seconds((request.timeout ?? 600) + 60)
+        case .transcribe, .merge, .pullRequest, .discard, .delegate, .memorySearch, .changes: .seconds(300)
+        default: .seconds(60)
+        }
     }
 
     public func close() {

@@ -8,7 +8,7 @@ struct MarkdownView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             // Blocks are rebuilt from the text on every change, so their position is their identity.
-            ForEach(MarkdownBlock.parse(text).enumerated(), id: \.offset) { _, block in
+            ForEach(MarkdownBlock.blocks(of: text).enumerated(), id: \.offset) { _, block in
                 MarkdownBlockView(block: block, font: font)
             }
         }

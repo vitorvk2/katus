@@ -71,6 +71,9 @@ public struct Config: Codable, Sendable {
     public var worktrees: String
     /// How long an agent's permission request waits for an answer before it is denied.
     public var approvalMinutes: Int
+    /// A CLI agent that prints nothing for this long, while it waits neither on the user nor on its
+    /// subtasks, is taken as stuck and stopped. 0 never stops one.
+    public var agentIdleMinutes: Int
     /// Code signing identity for the installed engine. A stable signature keeps macOS privacy
     /// grants (Documents, iCloud Drive) across updates; agents inherit them. Empty skips signing.
     public var signingIdentity: String
@@ -105,6 +108,7 @@ public struct Config: Codable, Sendable {
         maxConcurrentAgents: 3,
         worktrees: "~/.katus/worktrees",
         approvalMinutes: 30,
+        agentIdleMinutes: 30,
         signingIdentity: "Apple Development",
         profile: "The user is a software developer. Always answer in Brazilian Portuguese, direct and technical.",
         vocabulary: ["Katus", "Codex", "Claude", "agy", "Gemini", "Notion", "Obsidian", "oMLX"]

@@ -72,11 +72,15 @@ struct Ask: AsyncParsableCommand {
         let client = try EngineClient()
         try client.send(request)
         var renderer = LiveRenderer()
+        var started: String?
         for try await response in client.responses() {
             switch response.kind {
             case .error:
                 throw KatusError(response.error ?? "engine error")
+            case .ping:
+                continue
             case .ok:
+                started = response.job?.id
                 if detach, let id = response.job?.id {
                     Terminal.err("job \(id) started. Follow it with `katus show \(id)`.\n")
                     return
@@ -92,6 +96,9 @@ struct Ask: AsyncParsableCommand {
                 return
             }
         }
+        // The stream ended before the job did: the engine restarted, or this terminal fell behind.
+        Terminal.err(Terminal.dim("lost the engine's stream" + (started.map { "; see the rest with `katus show \($0)`" } ?? "")) + "\n")
+        throw ExitCode(1)
     }
 
     /// Reads piped stdin. With text already on the command line it only reads when data

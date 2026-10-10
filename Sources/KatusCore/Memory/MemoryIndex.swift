@@ -83,7 +83,7 @@ public final class MemoryIndex: Sendable {
 
     public func pendingEmbeddings(limit: Int) throws -> [Chunk] {
         try db.read { db in
-            try Row.fetchAll(db, sql: "SELECT id, vault, path, title, heading, text FROM chunk WHERE embedding IS NULL LIMIT ?",
+            try Row.fetchAll(db, sql: "SELECT id, vault, path, title, heading, text FROM chunk WHERE embedding IS NULL ORDER BY id LIMIT ?",
                              arguments: [limit]).map(Self.chunk)
         }
     }

@@ -28,29 +28,46 @@ struct LiveTerminal: NSViewRepresentable {
         private weak var view: TerminalView?
         private var terminalID = ""
         private var model: AppModel?
+        private var token: UUID?
         /// The last output chunk already on screen; older live chunks are part of the replay.
         private var shown = -1
+        /// Live chunks that arrived while the replay was loading.
         private var waiting: [(Int, [UInt8])] = []
         private var input: AsyncStream<[UInt8]>.Continuation?
-        private var replayed = false
+        private var sizes: AsyncStream<(cols: Int, rows: Int)>.Continuation?
+        /// Set once the view had a real size; a replay before that would be laid out at zero width.
+        private var sized = false
+        private var replaying = false
 
         func attach(_ view: TerminalView, terminalID: String, model: AppModel) {
             self.view = view
             self.terminalID = terminalID
             self.model = model
-            TerminalStreams.shared.attach(terminalID) { [weak self] sequence, bytes in self?.receive(sequence, bytes) }
+            token = TerminalStreams.shared.attach(terminalID, sink: { [weak self] sequence, bytes in
+                self?.receive(sequence, bytes)
+            }, reset: { [weak self] in
+                self?.restart()
+            })
             // One sender for all keystrokes keeps them in the order they were typed.
             let (stream, continuation) = AsyncStream<[UInt8]>.makeStream()
             input = continuation
             Task {
                 for await bytes in stream { await model.send(bytes, toTerminal: terminalID) }
             }
+            // Sizes go out one at a time too, and only the latest waiting one: dragging a window goes
+            // through many, and one sent earlier must never land last.
+            let (resizes, sizer) = AsyncStream<(cols: Int, rows: Int)>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            sizes = sizer
+            Task {
+                for await size in resizes { await model.resize(terminal: terminalID, cols: size.cols, rows: size.rows) }
+            }
         }
 
-        /// The replay waits for the view's first real size: printed at zero width it would be unreadable.
-        private func replay(into view: TerminalView) {
-            guard !replayed, let model else { return }
-            replayed = true
+        /// Prints what the terminal printed so far, then the live chunks that came meanwhile.
+        private func replay() {
+            guard sized, !replaying, let model, let view else { return }
+            replaying = true
+            shown = -1
             let terminalID = terminalID
             Task {
                 // The view went through a zero size while SwiftUI laid it out, which leaves the
@@ -67,20 +84,32 @@ struct LiveTerminal: NSViewRepresentable {
                     shown = sequence
                 }
                 waiting.removeAll()
+                replaying = false
             }
         }
 
+        /// The stream broke, so live chunks may be missing: start over from the engine's copy.
+        private func restart() {
+            waiting.removeAll()
+            replay()
+        }
+
         func detach() {
-            TerminalStreams.shared.detach(terminalID)
+            if let token { TerminalStreams.shared.detach(terminalID, token: token) }
             input?.finish()
+            sizes?.finish()
         }
 
         private func receive(_ sequence: Int, _ bytes: [UInt8]) {
             guard shown >= 0 else {
                 waiting.append((sequence, bytes))
+                // A replay that never comes must not hold every chunk forever.
+                if waiting.count > 4000 { waiting.removeFirst(waiting.count - 4000) }
                 return
             }
             guard sequence > shown else { return }
+            // A chunk went missing: the screen would be wrong from here on.
+            guard sequence == shown + 1 else { return restart() }
             view?.feed(byteArray: bytes[...])
             shown = sequence
         }
@@ -91,8 +120,11 @@ struct LiveTerminal: NSViewRepresentable {
 
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
             guard newCols >= 20, newRows >= 4 else { return }
-            model?.resize(terminal: terminalID, cols: newCols, rows: newRows)
-            replay(into: source)
+            sizes?.yield((newCols, newRows))
+            if !sized {
+                sized = true
+                replay()
+            }
         }
 
         func setTerminalTitle(source: TerminalView, title: String) {}

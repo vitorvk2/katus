@@ -81,7 +81,9 @@ call that changes something goes through the **guard**:
 
 1. Reading, editing inside the job's folder, builds, tests and local git pass at once.
 2. Pushes, deploys and infrastructure, other machines, `sudo`, sending data over the network and
-   changes outside the folder always go to you.
+   changes outside the folder always go to you. Commands that run other commands (`env`, `xargs`,
+   `bash -c`, `git submodule foreach`, `find -exec`) are judged by what they run, a `cd` counts
+   for the paths after it, and a path the guard cannot know (`$HOME/...`) counts as outside.
 3. The rest is judged by the on-device model (Apple Intelligence or Gemma, as for the gatekeeper)
    against what you asked, the project's `CLAUDE.md` and `AGENTS.md`, and the folder's rules. It can
    only let a call through or ask; refusing is always your call.
@@ -106,6 +108,16 @@ with the options, and as a notification with them as buttons plus a reply field.
 ends by asking you something flags the job as waiting and can be answered from the notification
 too. From the terminal: `katus answer <id> "..."`. `katus tell <id> "..."` sends a message to the
 agent while it works.
+
+### Stopping
+
+Stopping a job stops its agents and everything they started (a test runner, a dev server), and a
+subtask stopped midway keeps its work on its branch, committed. Closing a terminal on the Desk
+stops what runs in it. When the engine is restarted (`katus install`, logout), running jobs end
+as cancelled; if it ever dies without cleaning up, the next start stops the processes it left
+behind and marks those jobs as interrupted. An agent that prints nothing for `agentIdleMinutes`
+while it waits neither on you nor on its subtasks is taken as stuck: it is stopped and its turn
+fails saying so.
 
 ## Memory
 
@@ -199,6 +211,7 @@ Only the keys you change need to stay in the file; it is merged over the default
 | `maxConcurrentAgents` | 3 | CLI agents running at once |
 | `worktrees` | `~/.katus/worktrees` | where code jobs get their worktrees |
 | `approvalMinutes` | 30 | how long a permission request waits |
+| `agentIdleMinutes` | 30 | a CLI agent silent this long is stopped as stuck; 0 never stops one |
 
 OpenRouter key: `security add-generic-password -s katus -a openrouter -w <key>` (or `OPENROUTER_API_KEY`).
 
