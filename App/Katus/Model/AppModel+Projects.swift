@@ -3,8 +3,9 @@ import SwiftUI
 
 /// Projects: folders the user keeps jobs in.
 extension AppModel {
+    /// By when they started, so a project's rows keep their place as its jobs run (see `JobGroup`).
     func jobs(in project: Project) -> [Job] {
-        jobs.filter { $0.projectID == project.id }
+        jobs.filter { $0.projectID == project.id }.sorted { $0.createdAt > $1.createdAt }
     }
 
     @discardableResult

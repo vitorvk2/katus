@@ -44,7 +44,10 @@ struct Sidebar: View {
         let projectIDs = Set(model.projects.map(\.id))
         // Jobs in a project live in its folder; a search looks everywhere.
         let loose = query.isEmpty ? model.jobs.filter { $0.projectID.map { !projectIDs.contains($0) } ?? true } : model.jobs
-        let groups = JobGroup.make(from: loose, matching: query, waiting: waiting)
+        let groups = JobGroup.make(from: loose, matching: query)
+        // Every job that runs or waits, projects' too: the strip is the one place to find them.
+        let waitingJobs = model.jobs.filter { waiting.contains($0.id) }.sorted { $0.updatedAt > $1.updatedAt }
+        let runningJobs = model.jobs.filter { $0.status == .running && !waiting.contains($0.id) }.sorted { $0.updatedAt > $1.updatedAt }
         List(selection: $selection) {
             Section {
                 Label("New job", systemImage: "square.and.pencil")
@@ -106,6 +109,14 @@ struct Sidebar: View {
         }
         .onDeleteCommand {
             if case .job(let id) = selection { model.delete(job: id) }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if query.isEmpty, !(waitingJobs.isEmpty && runningJobs.isEmpty) {
+                VStack(spacing: 0) {
+                    ActiveJobsStrip(waiting: waitingJobs, running: runningJobs, waitingIDs: waiting, selection: $selection)
+                    Divider()
+                }
+            }
         }
         .searchable(text: $query, placement: .sidebar, prompt: "Search jobs")
         .overlay {
