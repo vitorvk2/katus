@@ -42,6 +42,8 @@ struct AgentsSettings: View {
                      : "Agents change files in your checkout directly. The guard still asks before anything irreversible or outside the folder.")
             }
 
+            SandboxSection(agents: $agents)
+
             OpenRouterKeySection()
         }
         .formStyle(.grouped)

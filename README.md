@@ -147,6 +147,25 @@ katus schedule run <id>        # run one now; pause, resume and remove work the 
 The engine checks schedules twice a minute. A run missed while the Mac slept happens once when it
 wakes, and the schedule goes on from there.
 
+### Sandbox
+
+Scheduled runs work in Docker (Settings > Agents > Sandbox, on by default): Claude or Codex runs
+in a `katus-agent` container that sees only the job's folder (read and write; the whole repository
+when the folder is inside one), the job's own folder and pasted files (read only). Nothing else of
+the Mac is there: no home folder, apps or Keychain. The guard and your answers work as usual, since
+the agent still talks to Katus over stdin and stdout. Docker Desktop is opened when it is closed,
+and given two minutes; the first run builds the image, which takes a few minutes.
+
+Agents in the container reach Katus's own tools (memory, earlier jobs, schedules) over the bridge:
+a port on the Mac's loopback (47821 by default, in Settings), which containers reach at
+`host.docker.internal`. Each run gets a token that opens it to its own job only, and only while it
+runs; the tools that open terminals or delegate stay outside.
+
+Claude needs a login of its own in the container: run `claude setup-token` in Terminal and paste the
+token in Settings. Codex uses your login, copied once into the sandbox. agy has no Linux build, so a
+sandboxed job goes to Claude or Codex. The containers' homes (sessions, logins) live in
+`~/Library/Application Support/Katus/sandbox`.
+
 ### Compacting
 
 A long conversation can be folded into a summary: type `/compact` in its composer (or

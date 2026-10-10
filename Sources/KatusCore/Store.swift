@@ -189,6 +189,11 @@ public final class Store: Sendable {
                 t.add(column: "scheduleID", .text)
             }
         }
+        migrator.registerMigration("v9-sandboxed-jobs") { db in
+            try db.alter(table: "job") { t in
+                t.add(column: "sandboxed", .boolean)
+            }
+        }
         try migrator.migrate(db)
     }
 

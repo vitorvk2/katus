@@ -19,6 +19,12 @@ public struct AgentSettings: Codable, Sendable, Equatable {
     public var localModels = true
     /// Code jobs in a git repository run in their own worktree instead of the user's checkout.
     public var worktrees = true
+    /// Scheduled runs work inside a Docker container that sees only their folder, not the rest of the Mac.
+    public var sandboxSchedules = true
+    /// Agents in the sandbox reach Katus's tools (memory, earlier jobs, schedules) over the bridge.
+    public var bridge = true
+    /// The port of the bridge, on the Mac's loopback; containers reach it at host.docker.internal.
+    public var bridgePort = 47821
 
     public init() {}
 
@@ -37,6 +43,9 @@ public struct AgentSettings: Codable, Sendable, Equatable {
         transcription = try c.decodeIfPresent(OnDeviceModel.self, forKey: .transcription) ?? .apple
         localModels = try c.decodeIfPresent(Bool.self, forKey: .localModels) ?? true
         worktrees = try c.decodeIfPresent(Bool.self, forKey: .worktrees) ?? true
+        sandboxSchedules = try c.decodeIfPresent(Bool.self, forKey: .sandboxSchedules) ?? true
+        bridge = try c.decodeIfPresent(Bool.self, forKey: .bridge) ?? true
+        bridgePort = try c.decodeIfPresent(Int.self, forKey: .bridgePort) ?? 47821
     }
 
     /// The conductor is Claude, so it follows Claude's switch.
@@ -78,6 +87,18 @@ public struct SettingsInfo: Codable, Sendable, Equatable {
     public var agents: AgentSettings
     /// Last characters of the saved OpenRouter key, e.g. "…a1b2"; nil when there is none.
     public var openRouterKeyHint: String?
+    /// The same for the token Claude uses in the sandbox (`claude setup-token`).
+    public var claudeTokenHint: String?
+    /// Why the sandbox bridge is not listening, when it should be.
+    public var bridgeProblem: String?
+
+    public init(agents: AgentSettings, openRouterKeyHint: String? = nil, claudeTokenHint: String? = nil,
+                bridgeProblem: String? = nil) {
+        self.agents = agents
+        self.openRouterKeyHint = openRouterKeyHint
+        self.claudeTokenHint = claudeTokenHint
+        self.bridgeProblem = bridgeProblem
+    }
 }
 
 /// Secrets the engine keeps for itself, in a file only the user can read.
@@ -86,17 +107,28 @@ public struct SettingsInfo: Codable, Sendable, Equatable {
 public enum SecretStore {
     static var url: URL { Paths.base.appending(path: "secrets.json") }
 
-    public static func openRouterKey() -> String? {
-        guard let data = try? Data(contentsOf: url), let json = JSONValue.parse(data) else { return nil }
-        return json["openrouterKey"]?.string.flatMap { $0.isEmpty ? nil : $0 }
-    }
+    public static func openRouterKey() -> String? { secret("openrouterKey") }
 
     /// Saves the key, or removes it when `key` is nil or empty.
-    public static func setOpenRouterKey(_ key: String?) throws {
-        let trimmed = key?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let json: JSONValue = trimmed.isEmpty ? .object([:]) : .object(["openrouterKey": .string(trimmed)])
+    public static func setOpenRouterKey(_ key: String?) throws { try setSecret("openrouterKey", key) }
+
+    /// Claude's long-lived token from `claude setup-token`: in the sandbox there is no Keychain to log in from.
+    public static func claudeToken() -> String? { secret("claudeToken") }
+
+    public static func setClaudeToken(_ token: String?) throws { try setSecret("claudeToken", token) }
+
+    static func secret(_ name: String) -> String? {
+        guard let data = try? Data(contentsOf: url), let json = JSONValue.parse(data) else { return nil }
+        return json[name]?.string.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Changes one secret and keeps the others.
+    static func setSecret(_ name: String, _ value: String?) throws {
+        var secrets = (try? Data(contentsOf: url)).flatMap(JSONValue.parse)?.object ?? [:]
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        secrets[name] = trimmed.isEmpty ? nil : .string(trimmed)
         try Paths.ensure()
-        try Data(json.compactText.utf8).write(to: url, options: .atomic)
+        try Data(JSONValue.object(secrets).compactText.utf8).write(to: url, options: .atomic)
         chmod(url.path, 0o600)
     }
 

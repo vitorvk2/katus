@@ -55,6 +55,8 @@ public enum Operation: String, Codable, Sendable {
     case deleteSchedule
     /// Runs the schedule in `scheduleID` now, out of turn.
     case runSchedule
+    /// Saves the token in `secret` that Claude logs in with in the sandbox; empty removes it.
+    case setClaudeToken
     /// Removes a job in Recently Deleted for good, now.
     case purgeJob
     case deletedJobs

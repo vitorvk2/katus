@@ -598,6 +598,12 @@ final class AppModel {
     }
 
     /// Saves the key in the engine; an empty key removes it.
+    func setClaudeToken(_ token: String) async throws {
+        var request = Request(op: .setClaudeToken)
+        request.secret = token
+        settings = try await link.call(request).settings
+    }
+
     func setOpenRouterKey(_ key: String) async throws {
         var request = Request(op: .setOpenRouterKey)
         request.secret = key

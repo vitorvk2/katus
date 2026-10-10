@@ -88,6 +88,7 @@ struct JobDetail: View {
         var text = job.status.label
         if let destination = job.lastDestination { text += " with \(destination.displayName)" }
         if job.isPrivate { text += ", private" }
+        if job.isSandboxed { text += ", in Docker" }
         if let project = model.projects.first(where: { $0.id == job.projectID }) { text += ", in \(project.name)" }
         return text
     }

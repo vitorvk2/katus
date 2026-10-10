@@ -1,0 +1,168 @@
+import Foundation
+
+/// Runs an agent CLI inside a Docker container that sees only the folders it is given, so a run
+/// nobody watches (a schedule's) cannot reach the rest of the Mac. The conversation with the agent
+/// still goes over stdin and stdout, so the guard and the user's answers work as they do outside.
+public struct SandboxRun: Sendable, Equatable {
+    public struct Mount: Sendable, Equatable {
+        public var path: String
+        public var readOnly: Bool
+        /// Where it appears in the container; the same path by default, so paths read the same on both sides.
+        public var target: String
+
+        public init(_ path: String, readOnly: Bool = false, target: String? = nil) {
+            self.path = path
+            self.readOnly = readOnly
+            self.target = target ?? path
+        }
+    }
+
+    public var name: String
+    public var image: String
+    public var workdir: String
+    public var mounts: [Mount]
+    /// Passed to the container by name; the values travel in the docker client's environment, not on
+    /// its command line, so tokens never show in a process list.
+    public var environment: [String: String]
+
+    /// The docker command that runs `command` in the container.
+    public func wrap(_ command: String, arguments: [String]) -> (executable: String, arguments: [String]) {
+        var args = ["docker", "run", "--interactive", "--rm", "--init", "--name", name,
+                    "--label", Sandbox.label, "--workdir", workdir]
+        for mount in mounts {
+            args += ["--mount", "type=bind,source=\(mount.path),target=\(mount.target)" + (mount.readOnly ? ",readonly" : "")]
+        }
+        for key in environment.keys.sorted() { args += ["--env", key] }
+        return ("/usr/bin/env", args + [image, command] + arguments)
+    }
+
+    /// The docker client's own environment, with the values the container takes by name.
+    public func clientEnvironment(_ base: [String: String]) -> [String: String] {
+        base.merging(environment) { $1 }
+    }
+
+    /// Removes the container if it is still there: a client stopped hard leaves it running.
+    public func remove() async {
+        _ = try? await Sandbox.docker(["rm", "--force", name], timeout: .seconds(20))
+    }
+}
+
+public enum Sandbox {
+    /// Bumped whenever the image below changes, so the next sandboxed run builds the new one.
+    public static let image = "katus-agent:1"
+    static let label = "dev.katus.sandbox=1"
+    /// The user the image runs agents as: Claude Code refuses to skip its permission prompts as root.
+    static let home = "/home/katus"
+
+    /// Folders the sandbox keeps between runs: the agents' own homes, with their sessions and logins.
+    public static var homes: URL { Paths.base.appending(path: "sandbox", directoryHint: .isDirectory) }
+
+    static let dockerfile = """
+    FROM node:22-bookworm-slim
+    RUN apt-get update \\
+     && apt-get install -y --no-install-recommends git ca-certificates curl python3 ripgrep jq procps \\
+     && rm -rf /var/lib/apt/lists/*
+    RUN npm install -g @anthropic-ai/claude-code @openai/codex && npm cache clean --force
+    COPY katus-bridge /usr/local/bin/katus-bridge
+    RUN chmod 755 /usr/local/bin/katus-bridge && useradd --create-home --uid 1001 --shell /bin/bash katus
+    USER katus
+    WORKDIR /home/katus
+    """
+
+    /// Connects an MCP client in the container to Katus's tools on the Mac (`SandboxBridge`).
+    static let bridgeScript = """
+    #!/usr/bin/env python3
+    \"\"\"Connects an agent's MCP client in the sandbox to Katus on the Mac: its stdin and stdout go over TCP.\"\"\"
+    import os, socket, threading
+
+    host, _, port = os.environ.get("KATUS_BRIDGE", "host.docker.internal:47821").rpartition(":")
+    sock = socket.create_connection((host, int(port)))
+    sock.sendall((os.environ.get("KATUS_BRIDGE_TOKEN", "") + "\\n").encode())
+
+    def forward_input():
+        try:
+            for chunk in iter(lambda: os.read(0, 65536), b""):
+                sock.sendall(chunk)
+        finally:
+            try:
+                sock.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    threading.Thread(target=forward_input, daemon=True).start()
+    while True:
+        data = sock.recv(65536)
+        if not data:
+            break
+        os.write(1, data)
+    """
+
+    @discardableResult
+    static func docker(_ arguments: [String], timeout: Duration = .seconds(30)) async throws -> String {
+        let result = try await ChildProcess.output(executable: "/usr/bin/env", arguments: ["docker"] + arguments,
+                                                   cwd: Paths.home, environment: SystemEnv.forChildren(), timeout: timeout)
+        guard result.status == 0 else {
+            let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw KatusError(message.isEmpty ? "docker \(arguments.first ?? "") failed" : message)
+        }
+        return result.stdout
+    }
+
+    static func isRunning() async -> Bool {
+        (try? await docker(["info", "--format", "{{.ServerVersion}}"], timeout: .seconds(15))) != nil
+    }
+
+    /// Docker running and the image built. Docker Desktop is opened when it is closed, and given two
+    /// minutes to come up; the first sandboxed run builds the image, which takes a few minutes.
+    public static func prepare(building: @Sendable () async -> Void = {}) async throws {
+        if !(await isRunning()) {
+            Log.info("sandbox: opening Docker")
+            _ = try? await ChildProcess.output(executable: "/usr/bin/open", arguments: ["-a", "Docker"], cwd: Paths.home,
+                                               environment: SystemEnv.forChildren(), timeout: .seconds(20))
+            var up = false
+            for _ in 0..<40 where !up {
+                try await Task.sleep(for: .seconds(3))
+                up = await isRunning()
+            }
+            guard up else { throw KatusError("Docker did not start within 2 minutes, so this run did not happen.") }
+        }
+        if (try? await docker(["image", "inspect", image], timeout: .seconds(20))) == nil {
+            await building()
+            try await buildImage()
+        }
+    }
+
+    public static func buildImage() async throws {
+        let context = homes.appending(path: "image", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: context, withIntermediateDirectories: true)
+        try Data((dockerfile + "\n").utf8).write(to: context.appending(path: "Dockerfile"), options: .atomic)
+        try Data(bridgeScript.utf8).write(to: context.appending(path: "katus-bridge"), options: .atomic)
+        Log.info("sandbox: building \(image)")
+        try await docker(["build", "--tag", image, context.path], timeout: .seconds(1200))
+    }
+
+    /// Containers a previous engine left behind, stopped hard before it could remove them.
+    public static func removeLeftovers() async {
+        guard await isRunning(),
+              let ids = try? await docker(["ps", "--all", "--quiet", "--filter", "label=\(label)"], timeout: .seconds(15)) else { return }
+        let list = ids.split(whereSeparator: \.isNewline).map(String.init)
+        guard !list.isEmpty else { return }
+        _ = try? await docker(["rm", "--force"] + list, timeout: .seconds(30))
+        Log.warn("sandbox: removed \(list.count) container(s) a previous engine left running")
+    }
+
+    /// The agents' homes in the container, kept between runs so sessions resume and logins stay.
+    /// Codex's login is copied from the user's on first use; Claude's comes from its token.
+    static func agentHomes() throws -> [SandboxRun.Mount] {
+        let claude = homes.appending(path: "claude", directoryHint: .isDirectory)
+        let codex = homes.appending(path: "codex", directoryHint: .isDirectory)
+        for folder in [claude, codex] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let auth = codex.appending(path: "auth.json")
+        let userAuth = Paths.home.appending(path: ".codex/auth.json")
+        if !FileManager.default.fileExists(atPath: auth.path), FileManager.default.fileExists(atPath: userAuth.path) {
+            try FileManager.default.copyItem(at: userAuth, to: auth)
+            chmod(auth.path, 0o600)
+        }
+        return [SandboxRun.Mount(claude.path, target: home + "/.claude"), SandboxRun.Mount(codex.path, target: home + "/.codex")]
+    }
+}

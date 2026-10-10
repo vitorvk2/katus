@@ -18,9 +18,15 @@ public struct CodexAgent: Agent {
             let arguments = ["app-server"] + settings.overrides + (request.tools.map(Self.overrides) ?? [])
             let client: CodexClient
             do {
-                let process = try DuplexProcess(executable: binary, arguments: arguments, cwd: request.cwd,
-                                                environment: SystemEnv.forChildren())
-                request.lifetime?.attach { await process.exited() }
+                let sandbox = request.sandbox
+                let command = sandbox?.wrap("codex", arguments: arguments) ?? (executable: binary, arguments: arguments)
+                let environment = sandbox?.clientEnvironment(SystemEnv.forChildren()) ?? SystemEnv.forChildren()
+                let process = try DuplexProcess(executable: command.executable, arguments: command.arguments, cwd: request.cwd,
+                                                environment: environment)
+                request.lifetime?.attach {
+                    await process.exited()
+                    await sandbox?.remove()
+                }
                 client = CodexClient(process)
             } catch {
                 continuation.finish(throwing: error)
@@ -122,8 +128,9 @@ public struct CodexAgent: Agent {
     /// pre-approved (`approve`) instead of interrupting every lookup.
     static func overrides(_ tools: KatusTools) -> [String] {
         let env = tools.environment.sorted { $0.key < $1.key }.map { "\($0.key) = \"\($0.value)\"" }.joined(separator: ", ")
-        return ["-c", "mcp_servers.katus.command=\"\(tools.binary)\"",
-                "-c", "mcp_servers.katus.args=[\"mcp\"]",
+        let args = tools.command.arguments.map { "\"\($0)\"" }.joined(separator: ", ")
+        return ["-c", "mcp_servers.katus.command=\"\(tools.command.executable)\"",
+                "-c", "mcp_servers.katus.args=[\(args)]",
                 "-c", "mcp_servers.katus.env={ \(env) }",
                 "-c", "mcp_servers.katus.default_tools_approval_mode=\"approve\""]
     }

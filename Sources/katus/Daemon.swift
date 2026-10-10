@@ -26,6 +26,8 @@ struct Daemon: AsyncParsableCommand {
         if !interrupted.isEmpty { Log.warn("\(interrupted.count) job(s) were interrupted by the previous shutdown") }
         Task {
             await engine.recover(interrupted: interrupted)
+            await engine.startBridge()
+            await Sandbox.removeLeftovers()
             await engine.purgeExpired()
             await engine.warmUp()
             Log.info("gatekeeper ready (\(config.models.gatekeeper))")

@@ -70,6 +70,10 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
     public var projectID: String?
     /// The schedule that started the job, for a job Katus ran on its own.
     public var scheduleID: String?
+    /// Its agents work in a Docker container that sees only the job's folders (`Sandbox`).
+    public var sandboxed: Bool?
+
+    public var isSandboxed: Bool { sandboxed == true }
     /// Set when the user deleted the job: it waits in Recently Deleted and is removed for good after
     /// `Job.deletionDays`.
     public var deletedAt: Date?

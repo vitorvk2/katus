@@ -15,6 +15,8 @@ public struct Submission: Codable, Sendable {
     /// A new job's name, which the gatekeeper then keeps; a schedule names its jobs after itself.
     public var title: String?
     public var scheduleID: String?
+    /// The job's agents work in the sandbox (a new job only; a job keeps how it started).
+    public var sandboxed = false
 
     public init(text: String, jobID: String, isNew: Bool, destination: Destination? = nil, isPrivate: Bool = false,
                 cwd: String? = nil, projectID: String? = nil, attachments: [String]? = nil) {
@@ -109,6 +111,9 @@ public actor Engine {
     private let omlx: OpenAIClient
     private let openRouterURL: URL
     private var openRouterKey: String?
+    /// Where agents in the sandbox reach Katus's tools.
+    let bridge: SandboxBridge
+    private var bridgeProblem: String?
     private var agentSettings: AgentSettings
     private let startedAt = Date()
     private var runs: [String: Task<Void, Never>] = [:]
@@ -164,6 +169,11 @@ public actor Engine {
         self.toolGuard = Guard(classifier: GuardClassifier(client: omlx, gemma: config.models.gatekeeper))
         self.memory = try MemoryService(config: config.memory, store: store, indexPath: Paths.base.appending(path: "memory.sqlite"),
                                         client: omlx, embeddingModel: config.models.embedding, writerModel: config.models.local)
+        // The bridge serves each run with `katus mcp`, as the engine hands it to agents on the Mac.
+        let katus = Bundle.main.executableURL?.resolvingSymlinksInPath().path ?? "katus"
+        self.bridge = SandboxBridge { job, run in
+            (katus, ["mcp"], SystemEnv.forChildren().merging(["KATUS_JOB_ID": job, "KATUS_RUN_ID": run]) { $1 })
+        }
     }
 
     private static func openRouterAgent(url: URL, key: String?, model: String) -> HTTPAgent {
@@ -188,18 +198,81 @@ public actor Engine {
     var localModelsOn: Bool { agentSettings.localModels }
 
     public func settings() -> SettingsInfo {
-        SettingsInfo(agents: agentSettings, openRouterKeyHint: SecretStore.hint(openRouterKey))
+        SettingsInfo(agents: agentSettings, openRouterKeyHint: SecretStore.hint(openRouterKey),
+                     claudeTokenHint: SecretStore.hint(SecretStore.claudeToken()), bridgeProblem: bridgeProblem)
     }
 
     /// Applies at once; jobs already running keep the agent they started with.
     public func updateAgents(_ settings: AgentSettings) throws {
         let turnedOn = settings.localModels && !agentSettings.localModels
+        let bridgeChanged = settings.bridge != agentSettings.bridge || settings.bridgePort != agentSettings.bridgePort
         agentSettings = settings
         try settings.save()
+        if bridgeChanged { startBridge() }
         Task {
             await memory.setLocalModels(settings.localModels)
             if turnedOn { await warmUp() }
         }
+    }
+
+    /// Saves the token Claude logs in with in the sandbox (nil removes it).
+    public func setClaudeToken(_ token: String?) throws {
+        try SecretStore.setClaudeToken(token)
+    }
+
+    /// Opens the bridge on the port in Settings, or closes it when it is turned off.
+    public func startBridge() {
+        bridgeProblem = nil
+        guard agentSettings.bridge else { return bridge.stop() }
+        do {
+            try bridge.start(port: agentSettings.bridgePort)
+            Log.info("sandbox bridge listening on 127.0.0.1:\(agentSettings.bridgePort)")
+        } catch {
+            bridgeProblem = error.localizedDescription
+            Log.warn(error.localizedDescription)
+        }
+    }
+
+    /// The agents a sandboxed job can use: the CLIs that run in the container, and the models that run
+    /// no commands. Claude needs its own token there; agy has no Linux build.
+    var sandboxAgents: Set<Destination> {
+        var agents: Set<Destination> = [.codex, .local, .heavy, .openrouter]
+        if SecretStore.claudeToken() != nil { agents.insert(.claude) }
+        return agents
+    }
+
+    static func sandboxRefusal(_ destination: Destination) -> String {
+        switch destination {
+        case .claude, .conductor:
+            "This job runs in Docker, where Claude needs a login of its own: run `claude setup-token` in Terminal "
+                + "and paste the token in Settings, under Sandbox."
+        default:
+            "\(destination.rawValue) cannot run in Docker, where this job runs. Send it to Claude or Codex."
+        }
+    }
+
+    static func sandboxInstructions(_ folders: [String]) -> String {
+        "You run inside a Linux container (Docker) on the user's Mac, for safety. You see "
+            + folders.joined(separator: " and ")
+            + " and nothing else of the Mac: no other folders, apps or Keychain. Work within them."
+    }
+
+    /// The container for one run: the job's folders read and write, pasted files read only, and the
+    /// agents' own homes so sessions resume.
+    private func sandboxRun(job: Job, workdir: URL, run: String) throws -> SandboxRun {
+        // Git needs the whole repository, not only the folder inside it.
+        let folder = Paths.gitRoot(of: workdir)?.path ?? workdir.path
+        var mounts = [SandboxRun.Mount(folder)]
+        let own = Paths.jobFolder(job.id)
+        try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+        if !own.path.hasPrefix(folder + "/"), own.path != folder { mounts.append(SandboxRun.Mount(own.path)) }
+        let pasted = Paths.base.appending(path: "attachments").path
+        if FileManager.default.fileExists(atPath: pasted) { mounts.append(SandboxRun.Mount(pasted, readOnly: true)) }
+        mounts += try Sandbox.agentHomes()
+        var environment: [String: String] = [:]
+        if let token = SecretStore.claudeToken() { environment["CLAUDE_CODE_OAUTH_TOKEN"] = token }
+        return SandboxRun(name: "katus-\(run)", image: Sandbox.image, workdir: workdir.path, mounts: mounts,
+                          environment: environment)
     }
 
     /// Saves the OpenRouter key (nil removes it) and swaps the client without a restart.
@@ -272,6 +345,7 @@ public actor Engine {
             job = Job(id: submission.jobID, title: submission.title ?? Job.placeholderTitle(Rules.analyze(submission.text).text),
                       isPrivate: submission.isPrivate, cwd: submission.cwd, projectID: project?.id)
             job.scheduleID = submission.scheduleID
+            if submission.sandboxed { job.sandboxed = true }
         } else {
             guard let existing = try store.job(submission.jobID) else { throw KatusError("job \(submission.jobID) not found") }
             job = existing
@@ -378,9 +452,10 @@ public actor Engine {
         let corrections = (try? store.corrections()) ?? []
         // Attached files are opened by the agent itself, which only the CLI agents can do.
         let attached = submission.attachments?.isEmpty == false
-        let openers = available.filter(\.isCLI)
+        let pool = start.isSandboxed ? available.intersection(sandboxAgents) : available
+        let openers = pool.filter(\.isCLI)
         let route = await router.route(analysis, privateJob: isPrivate, continuing: continuing, corrections: corrections,
-                                       available: attached && !isPrivate && !openers.isEmpty ? openers : available,
+                                       available: attached && !isPrivate && !openers.isEmpty ? openers : pool,
                                        gatekeeperModel: agentSettings.activeGatekeeper,
                                        gemmaAllowed: localModelsOn)
         if attached, !route.destination.isCLI {
@@ -396,8 +471,8 @@ public actor Engine {
         do {
             if route.destination.isCLI { try await prepareWorktree(jobID) }
             // A job the conductor led keeps its conductor when Claude would take the next turn anyway.
-            let orchestrated = route.destination == .conductor
-                || (route.destination == .claude && continuing != nil && wasOrchestrated(jobID))
+            let orchestrated = !start.isSandboxed && (route.destination == .conductor
+                || (route.destination == .claude && continuing != nil && wasOrchestrated(jobID)))
             var spec = RunSpec(destination: orchestrated ? .claude : route.destination, prompt: analysis.text,
                                continuing: !submission.isNew)
             if orchestrated {
@@ -531,13 +606,34 @@ public actor Engine {
                 }
             }
         }
-        // Claude and Codex get the memory tools per run; agy only takes MCP servers globally.
-        // The conductor also gets the tools to delegate and open terminals.
-        var tools: KatusTools?
-        if destination == .claude || destination == .codex, let binary = katusBinary {
-            tools = KatusTools(binary: binary, jobID: jobID, run: spec.id, orchestrator: spec.role == .conductor)
-            system += "\n\n" + Self.memoryInstructions
+        let sandboxed = job.isSandboxed && destination.isCLI
+        if sandboxed {
+            guard sandboxAgents.contains(destination) else { throw KatusError(Self.sandboxRefusal(destination)) }
+            let run = spec.id
+            try await Sandbox.prepare {
+                await self.record(Event(jobID: jobID, kind: .warning, destination: destination,
+                                        text: "Building the sandbox image; the first time takes a few minutes",
+                                        data: .object(["run": .string(run)])))
+            }
         }
+        // Claude and Codex get the memory tools per run; agy only takes MCP servers globally.
+        // The conductor also gets the tools to delegate and open terminals. In the sandbox the tools
+        // come over the bridge, and only while this run lasts.
+        var tools: KatusTools?
+        var bridgeToken: String?
+        if destination == .claude || destination == .codex, let binary = katusBinary {
+            if !sandboxed {
+                tools = KatusTools(binary: binary, jobID: jobID, run: spec.id, orchestrator: spec.role == .conductor)
+                system += "\n\n" + Self.memoryInstructions
+            } else if agentSettings.bridge, bridge.port > 0 {
+                let token = bridge.register(job: jobID, run: spec.id)
+                bridgeToken = token
+                tools = KatusTools(binary: binary, jobID: jobID, run: spec.id,
+                                   bridge: .init(endpoint: "host.docker.internal:\(bridge.port)", token: token))
+                system += "\n\n" + Self.memoryInstructions
+            }
+        }
+        defer { if let bridgeToken { bridge.withdraw(bridgeToken) } }
         if spec.role == .conductor { system += "\n\n" + Self.orchestratorInstructions(available: available) }
         if destination.isCLI, let worktree = spec.delegated ? delegationWorktrees[spec.id] : job.worktree {
             system += "\n\n" + Self.worktreeInstructions(worktree, delegated: spec.delegated)
@@ -555,16 +651,23 @@ public actor Engine {
             runAgents[run] = nil
             if mainRuns[jobID] == run { mainRuns[jobID] = nil }
         }
-        let request = AgentRequest(prompt: spec.prompt, system: system, cwd: try spec.workdir ?? workingDirectory(job),
+        let workdir = try spec.workdir ?? workingDirectory(job)
+        var request = AgentRequest(prompt: spec.prompt, system: system, cwd: workdir,
                                    session: session, model: model, history: history, tools: tools,
                                    review: review, ask: ask, inbox: inbox, effort: spec.effort, lifetime: spec.lifetime)
+        if sandboxed {
+            let container = try sandboxRun(job: job, workdir: workdir, run: spec.id)
+            request.sandbox = container
+            request.system = (request.system ?? "") + "\n\n" + Self.sandboxInstructions(container.mounts.filter { !$0.readOnly && !$0.target.hasPrefix(Sandbox.home) }.map(\.path))
+        }
+        let prepared = request
         let ended: Result<AgentResult, Error>
         let current = spec
         do {
             ended = .success(try await tracked(current, model: model, jobID: jobID) {
                 try await gated(destination, delegated: current.delegated, lifetime: current.lifetime) {
                     try await self.watched(current, jobID: jobID) {
-                        try await self.consume(agent.run(request), jobID: jobID, destination: destination, run: run,
+                        try await self.consume(agent.run(prepared), jobID: jobID, destination: destination, run: run,
                                                delegated: current.delegated)
                     }
                 }
@@ -578,7 +681,9 @@ public actor Engine {
         case .success(let result):
             return RunOutcome(reply: result.reply, destination: destination, session: result.session)
         case .failure(let error as AgentError) where error.rateLimited && spec.allowFallback && !Task.isCancelled:
-            guard let (next, nextModel) = fallback(for: destination) else { throw error }
+            guard let (next, nextModel) = fallback(for: destination), !job.isSandboxed || sandboxAgents.contains(next) else {
+                throw error
+            }
             await record(Event(jobID: jobID, kind: .warning, destination: destination,
                                text: "\(destination.rawValue) hit a rate limit, retrying on \(next.rawValue)",
                                data: .object(["run": .string(run)])))
@@ -1340,6 +1445,7 @@ public actor Engine {
                                     isPrivate: schedule.isPrivate, cwd: schedule.cwd, projectID: schedule.projectID)
         submission.title = schedule.name
         submission.scheduleID = schedule.id
+        submission.sandboxed = agentSettings.sandboxSchedules
         return try submitNow(submission)
     }
 
@@ -1504,7 +1610,8 @@ public actor Engine {
 
     /// Gives a code job its own worktree, so agents never touch the user's checkout.
     private func prepareWorktree(_ jobID: String) async throws {
-        guard agentSettings.worktrees, let job = try store.job(jobID), let cwd = job.cwd else { return }
+        // A sandboxed job works in its folder, which is all its container sees.
+        guard agentSettings.worktrees, let job = try store.job(jobID), !job.isSandboxed, let cwd = job.cwd else { return }
         do {
             let worktree = try await worktrees.prepare(jobID: jobID, title: job.title,
                                                        folder: URL(fileURLWithPath: cwd, isDirectory: true),

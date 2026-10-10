@@ -60,12 +60,23 @@ public struct ClaudeAgent: Agent {
             do {
                 var env = SystemEnv.forChildren()
                 env["MCP_TOOL_TIMEOUT"] = String(Self.toolTimeout)
-                process = try DuplexProcess(executable: binary, arguments: arguments(for: request), cwd: request.cwd, environment: env)
+                var command = (executable: binary, arguments: arguments(for: request))
+                if var sandbox = request.sandbox {
+                    sandbox.environment["MCP_TOOL_TIMEOUT"] = String(Self.toolTimeout)
+                    command = sandbox.wrap("claude", arguments: command.arguments)
+                    env = sandbox.clientEnvironment(env)
+                }
+                process = try DuplexProcess(executable: command.executable, arguments: command.arguments, cwd: request.cwd,
+                                            environment: env)
             } catch {
                 continuation.finish(throwing: error)
                 return
             }
-            request.lifetime?.attach { await process.exited() }
+            let sandbox = request.sandbox
+            request.lifetime?.attach {
+                await process.exited()
+                await sandbox?.remove()
+            }
             let channel = ClaudeChannel(process)
             let task = Task {
                 do {

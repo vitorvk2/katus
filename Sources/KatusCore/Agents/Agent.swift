@@ -9,26 +9,47 @@ public struct KatusTools: Sendable, Equatable {
     public var run: String?
     /// Adds the tools to delegate work and open terminals (the conductor's).
     public var orchestrator: Bool
+    /// For an agent in the sandbox: the tools are reached over the bridge (`SandboxBridge`), which
+    /// knows the job and run by the token.
+    public var bridge: Bridge?
 
-    public init(binary: String, jobID: String, run: String? = nil, orchestrator: Bool = false) {
+    public struct Bridge: Sendable, Equatable {
+        /// host:port as the container sees the Mac.
+        public var endpoint: String
+        public var token: String
+
+        public init(endpoint: String, token: String) {
+            self.endpoint = endpoint
+            self.token = token
+        }
+    }
+
+    public init(binary: String, jobID: String, run: String? = nil, orchestrator: Bool = false, bridge: Bridge? = nil) {
         self.binary = binary
         self.jobID = jobID
         self.run = run
         self.orchestrator = orchestrator
+        self.bridge = bridge
     }
 
     var environment: [String: String] {
+        if let bridge { return ["KATUS_BRIDGE": bridge.endpoint, "KATUS_BRIDGE_TOKEN": bridge.token] }
         var env = ["KATUS_JOB_ID": jobID]
         if let run { env["KATUS_RUN_ID"] = run }
         if orchestrator { env["KATUS_ORCHESTRATOR"] = "1" }
         return env
     }
 
+    /// What starts the server: `katus mcp`, or in the sandbox the bridge's client in the image.
+    var command: (executable: String, arguments: [String]) {
+        bridge == nil ? (binary, ["mcp"]) : ("katus-bridge", [])
+    }
+
     /// MCP config in the format Claude Code reads from `--mcp-config`.
     public var claudeConfig: String {
         let server: JSONValue = .object([
-            "command": .string(binary),
-            "args": .array([.string("mcp")]),
+            "command": .string(command.executable),
+            "args": .array(command.arguments.map { .string($0) }),
             "env": .object(environment.mapValues { .string($0) }),
         ])
         return JSONValue.object(["mcpServers": .object(["katus": server])]).compactText
@@ -38,8 +59,8 @@ public struct KatusTools: Sendable, Equatable {
     /// they only reach the memory, and asking each time would interrupt every lookup.
     public var codexConfig: JSONValue {
         .object([
-            "command": .string(binary),
-            "args": .array([.string("mcp")]),
+            "command": .string(command.executable),
+            "args": .array(command.arguments.map { .string($0) }),
             "env": .object(environment.mapValues { .string($0) }),
             "default_tools_approval_mode": .string("approve"),
         ])
@@ -145,6 +166,8 @@ public struct AgentRequest: Sendable {
     public var effort: Effort?
     /// Told about each process the agent starts, so the engine can wait for it to be gone.
     public var lifetime: AgentLifetime?
+    /// Runs the agent in a container instead of on the Mac (Claude and Codex).
+    public var sandbox: SandboxRun?
 
     public init(prompt: String, system: String? = nil, cwd: URL, session: String? = nil, model: String? = nil,
                 history: [ChatMessage] = [], jsonSchema: String? = nil, noTools: Bool = false, tools: KatusTools? = nil,

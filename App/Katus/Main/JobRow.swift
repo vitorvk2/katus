@@ -23,6 +23,12 @@ struct JobRow: View {
                             .lineLimit(1)
                             .help((folder as NSString).abbreviatingWithTildeInPath)
                     }
+                    if job.isSandboxed {
+                        Image(systemName: "shippingbox")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Runs in Docker")
+                            .help("Its agents work in a Docker container that sees only its folder")
+                    }
                     if job.scheduleID != nil {
                         Image(systemName: "clock.arrow.circlepath")
                             .foregroundStyle(.secondary)
