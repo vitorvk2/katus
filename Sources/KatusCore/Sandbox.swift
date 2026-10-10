@@ -227,7 +227,23 @@ public enum Sandbox {
     static func agentHomes() throws -> [SandboxRun.Mount] {
         try FileManager.default.createDirectory(at: homeFolder.appending(path: ".codex"), withIntermediateDirectories: true)
         try seed(homeFolder.appending(path: ".codex"), from: Paths.home.appending(path: ".codex"), files: ["auth.json"])
+        try registerBridgeForAgy()
         return [SandboxRun.Mount(homeFolder.path, target: home)]
+    }
+
+    /// agy in the container finds the katus tools in its MCP config: the bridge's client, which reads the
+    /// run's token from the environment agy passes on.
+    static func registerBridgeForAgy() throws {
+        let folder = homeFolder.appending(path: ".gemini/config", directoryHint: .isDirectory)
+        let file = folder.appending(path: "mcp_config.json")
+        var config = (try? Data(contentsOf: file)).flatMap(JSONValue.parse)?.object ?? [:]
+        var servers = config["mcpServers"]?.object ?? [:]
+        guard servers["katus"]?["command"]?.string != "katus-bridge" else { return }
+        servers["katus"] = .object(["type": .string("stdio"), "command": .string("katus-bridge"), "args": .array([]),
+                                    "env": .object([:])])
+        config["mcpServers"] = .object(servers)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(JSONValue.object(config).compactText.utf8).write(to: file, options: .atomic)
     }
 
     /// Copies the user's files the sandbox has none of yet, readable only by the user.

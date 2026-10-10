@@ -187,6 +187,8 @@ import Testing
         #expect(try p.parse(read) == [.tool(name: "read", detail: "/repo/nota.txt"), .toolDone])
         let unknown = #"{"event":"step_update","step_update":{"step_index":7,"state":"ACTIVE","step_type":"tool","tool_name":"browser_click","tool_info":{"parameters":{"Index":3}}}}"#
         #expect(try p.parse(unknown).first == .tool(name: "browser_click", detail: summarize(JSONValue.parse(#"{"Index":3}"#))))
+        let mcp = #"{"event":"step_update","step_update":{"step_index":9,"state":"ACTIVE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"parameters":{"ToolName":"job_context","ServerName":"katus","Arguments":{}}}}}"#
+        #expect(try p.parse(mcp).first == .tool(name: "katus.job_context", detail: summarize(.object([:]))))
         // Steps that are the agent's own planning are not tools.
         #expect(try p.parse(#"{"event":"step_update","step_update":{"step_index":8,"state":"DONE","step_type":"planner_response"}}"#).isEmpty)
     }

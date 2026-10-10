@@ -22,10 +22,14 @@ public struct AgyAgent: Agent {
             prompt = "<context>\n\(system)\n</context>\n\n\(request.prompt)"
         }
         let message: JSONValue = .object(["event": .string("user"), "message": .object(["content": .string(prompt)])])
-        let sandbox = request.sandbox
+        // agy starts the katus MCP server from its own config; the run's job (or, in the sandbox, the
+        // bridge's token) reaches it through agy's environment, which it passes on.
+        let toolEnvironment = request.tools?.environment ?? [:]
+        var sandbox = request.sandbox
+        sandbox?.environment.merge(toolEnvironment) { $1 }
         let command = sandbox?.wrap("agy", arguments: args) ?? (executable: binary, arguments: args)
         let stream = runCLI(executable: command.executable, arguments: command.arguments, cwd: request.cwd,
-                            stdin: Data((message.compactText + "\n").utf8), environment: sandbox?.environment ?? [:],
+                            stdin: Data((message.compactText + "\n").utf8), environment: sandbox?.environment ?? toolEnvironment,
                             lifetime: request.lifetime, parser: AgyParser())
         guard let sandbox else { return stream }
         // A client stopped hard leaves its container running; it goes once the run is over.
@@ -43,6 +47,23 @@ public struct AgyAgent: Agent {
                 task.cancel()
                 Task { await sandbox.remove() }
             }
+        }
+    }
+}
+
+extension AgyAgent {
+    /// agy only reads MCP servers from its config, so katus is added there once, next to the user's own;
+    /// each run then tells it the job through its environment.
+    static func registerKatus(agy: String, katus: String) async {
+        let config = Paths.home.appending(path: ".gemini/config/mcp_config.json")
+        let current = (try? Data(contentsOf: config)).flatMap(JSONValue.parse)?["mcpServers"]?["katus"]
+        guard current?["command"]?.string != katus || current?["args"]?.array?.first?.string != "mcp" else { return }
+        let result = try? await ChildProcess.output(executable: agy, arguments: ["mcp", "add", "katus", katus, "mcp"],
+                                                    cwd: Paths.home, environment: SystemEnv.forChildren(), timeout: .seconds(30))
+        if result?.status == 0 {
+            Log.info("agy: added the katus MCP server to its config")
+        } else {
+            Log.warn("agy: could not add the katus MCP server: \(result?.stderr.suffix(200) ?? "did not run")")
         }
     }
 }
@@ -105,6 +126,10 @@ public struct AgyParser: LineParser, Sendable {
     static func tool(_ step: JSONValue) -> AgentEvent {
         let raw = step["tool_name"]?.string ?? step["tool_info"]?["name"]?.string ?? "tool"
         let parameters = step["tool_info"]?["parameters"]
+        // An MCP call goes by the server and tool it calls, as the other agents' do.
+        if raw == "call_mcp_tool", let server = parameters?["ServerName"]?.string, let tool = parameters?["ToolName"]?.string {
+            return .tool(name: "\(server).\(tool)", detail: String(summarize(parameters?["Arguments"]).prefix(160)))
+        }
         let detail = detailKeys.lazy.compactMap { parameters?[$0]?.string }.first ?? summarize(parameters)
         return .tool(name: toolNames[raw] ?? raw, detail: String(detail.prefix(160)))
     }

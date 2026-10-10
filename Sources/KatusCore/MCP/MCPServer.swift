@@ -4,15 +4,42 @@ import Foundation
 /// Every tool call is forwarded to the running engine, which owns the vaults.
 public final class MCPServer: @unchecked Sendable {
     /// Set by the engine when it launches an agent, so tools know which job they serve.
-    private let jobID = ProcessInfo.processInfo.environment["KATUS_JOB_ID"].flatMap { $0.isEmpty ? nil : $0 }
+    private let jobID: String?
     /// The run these tools serve; delegations hang from it.
-    private let runID = ProcessInfo.processInfo.environment["KATUS_RUN_ID"].flatMap { $0.isEmpty ? nil : $0 }
+    private let runID: String?
     /// Set for the conductor, which also gets the tools to delegate and open terminals.
-    private let orchestrates = ProcessInfo.processInfo.environment["KATUS_ORCHESTRATOR"] == "1"
+    private let orchestrates: Bool
+    /// False for an agent the user's personal notes must not reach (OpenRouter's free models): its
+    /// searches cover what agents learned and earlier jobs, and the vault's notes stay closed to it.
+    private let personal: Bool
     private let output = FileHandle.standardOutput
     private let writeLock = NSLock()
 
-    public init() {}
+    /// `katus mcp`: the job and run come from the environment the engine started it with.
+    public init() {
+        let environment = ProcessInfo.processInfo.environment
+        jobID = environment["KATUS_JOB_ID"].flatMap { $0.isEmpty ? nil : $0 }
+        runID = environment["KATUS_RUN_ID"].flatMap { $0.isEmpty ? nil : $0 }
+        orchestrates = environment["KATUS_ORCHESTRATOR"] == "1"
+        personal = true
+    }
+
+    /// The same tools inside the engine, for the agents that call functions themselves.
+    public init(jobID: String, runID: String?, personal: Bool) {
+        self.jobID = jobID
+        self.runID = runID
+        orchestrates = false
+        self.personal = personal
+    }
+
+    /// One tool call: the text it answers with, and whether it failed.
+    public func callTool(_ name: String, arguments: JSONValue) async -> (text: String, failed: Bool) {
+        do {
+            return (try await call(name, arguments), false)
+        } catch {
+            return (error.localizedDescription, true)
+        }
+    }
 
     public func run() async {
         let input = DescriptorLines(fd: STDIN_FILENO)
@@ -219,7 +246,7 @@ public final class MCPServer: @unchecked Sendable {
             guard let query = arguments["query"]?.string, !query.isEmpty else { throw KatusError("query is required") }
             var request = Request(op: .memorySearch)
             request.query = query
-            request.scope = arguments["scope"]?.string.flatMap(MemoryScope.init(rawValue:))
+            request.scope = personal ? arguments["scope"]?.string.flatMap(MemoryScope.init(rawValue:)) : .agent
             request.limit = arguments["limit"]?.int
             request.jobID = jobID
             let hits = try await engine(request).hits ?? []
@@ -231,6 +258,9 @@ public final class MCPServer: @unchecked Sendable {
 
         case "memory_read":
             guard let reference = arguments["reference"]?.string else { throw KatusError("reference is required") }
+            if !personal, !reference.hasPrefix("knowledge/"), !reference.hasPrefix("job/") {
+                throw KatusError("The user's personal notes are not open to this agent.")
+            }
             var request = Request(op: .memoryRead)
             request.path = reference
             request.jobID = jobID

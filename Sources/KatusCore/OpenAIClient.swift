@@ -5,6 +5,8 @@ public struct OpenAIClient: Sendable {
     public enum StreamEvent: Sendable {
         case delta(String)
         case usage(input: Int, output: Int)
+        /// A function the model calls, once its arguments have all come in.
+        case toolCall(id: String, name: String, arguments: String)
     }
 
     public let baseURL: URL
@@ -72,15 +74,22 @@ public struct OpenAIClient: Sendable {
 
     /// Streaming completion over server-sent events.
     public func stream(model: String, messages: [ChatMessage], maxTokens: Int? = nil) -> AsyncThrowingStream<StreamEvent, Error> {
+        chat(model: model, messages: Self.messagesJSON(messages).array ?? [], tools: nil, maxTokens: maxTokens)
+    }
+
+    /// Streaming completion with messages in OpenAI's own form, so they can carry tool calls and their
+    /// results; with `tools`, the model may call them, and each call comes once it is whole.
+    public func chat(model: String, messages: [JSONValue], tools: JSONValue?, maxTokens: Int? = nil) -> AsyncThrowingStream<StreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     var body: [String: JSONValue] = [
                         "model": .string(model),
-                        "messages": Self.messagesJSON(messages),
+                        "messages": .array(messages),
                         "stream": .bool(true),
                         "stream_options": .object(["include_usage": .bool(true)]),
                     ]
+                    if let tools { body["tools"] = tools }
                     if let maxTokens { body["max_tokens"] = .number(Double(maxTokens)) }
                     let req = try request("chat/completions", body: .object(body), timeout: 900)
                     let (bytes, response) = try await URLSession.shared.bytes(for: req)
@@ -89,6 +98,8 @@ public struct OpenAIClient: Sendable {
                         for try await line in bytes.lines { text += line }
                         return text
                     }
+                    // Tool calls arrive in pieces, by index: the name first, the arguments a bit at a time.
+                    var calls: [Int: (id: String, name: String, arguments: String)] = [:]
                     for try await line in bytes.lines {
                         guard line.hasPrefix("data:") else { continue }
                         let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
@@ -97,12 +108,26 @@ public struct OpenAIClient: Sendable {
                         if let error = json["error"] {
                             throw AgentError(message: error["message"]?.string ?? error.compactText, rateLimited: error["code"]?.int == 429)
                         }
-                        if let delta = json["choices"]?.array?.first?["delta"]?["content"]?.string, !delta.isEmpty {
-                            continuation.yield(.delta(delta))
+                        let delta = json["choices"]?.array?.first?["delta"]
+                        if let text = delta?["content"]?.string, !text.isEmpty {
+                            continuation.yield(.delta(text))
+                        }
+                        for piece in delta?["tool_calls"]?.array ?? [] {
+                            let index = piece["index"]?.int ?? calls.count
+                            var call = calls[index] ?? ("", "", "")
+                            if let id = piece["id"]?.string, !id.isEmpty { call.id = id }
+                            if let name = piece["function"]?["name"]?.string { call.name += name }
+                            if let arguments = piece["function"]?["arguments"]?.string { call.arguments += arguments }
+                            calls[index] = call
                         }
                         if let usage = json["usage"], usage != .null {
                             continuation.yield(.usage(input: usage["prompt_tokens"]?.int ?? 0, output: usage["completion_tokens"]?.int ?? 0))
                         }
+                    }
+                    for index in calls.keys.sorted() {
+                        guard let call = calls[index], !call.name.isEmpty else { continue }
+                        continuation.yield(.toolCall(id: call.id.isEmpty ? "call_\(index)" : call.id, name: call.name,
+                                                     arguments: call.arguments.isEmpty ? "{}" : call.arguments))
                     }
                     continuation.finish()
                 } catch {

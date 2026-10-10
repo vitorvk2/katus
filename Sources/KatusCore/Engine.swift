@@ -294,6 +294,9 @@ public actor Engine {
 
     /// Loads the gatekeeper so the first request does not pay the model load, then starts indexing memory.
     public func warmUp() async {
+        if available.contains(.agy), let katus = katusBinary {
+            await AgyAgent.registerKatus(agy: config.binaryPath(config.agy), katus: katus)
+        }
         await memory.setLocalModels(localModelsOn)
         if localModelsOn {
             _ = try? await omlx.complete(model: config.models.gatekeeper,
@@ -334,6 +337,15 @@ public actor Engine {
     job_context returns this job's summary and recent_jobs lists earlier jobs. When the user asks for something \
     to happen on its own at set times (every morning, every few hours), set it up with schedule_create; \
     schedule_list and schedule_delete manage what is set up.
+    """
+
+    /// For OpenRouter's free models, which the user's personal notes never reach.
+    static let impersonalMemoryInstructions = """
+    Long-term memory: the katus tools reach what agents learned before and summaries of earlier jobs; the user's \
+    personal notes are not open to you. Call memory_search before assuming facts about earlier work, and memory_read \
+    to open a result. job_context returns this job's summary and recent_jobs lists earlier jobs. When the user asks \
+    for something to happen on its own at set times, set it up with schedule_create; schedule_list and \
+    schedule_delete manage what is set up.
     """
 
     static let isolatedMemoryInstructions = """
@@ -642,21 +654,30 @@ public actor Engine {
                                         data: .object(["run": .string(run)])))
             }
         }
-        // Claude and Codex get the memory tools per run; agy only takes MCP servers globally.
-        // The conductor also gets the tools to delegate and open terminals. In the sandbox the tools
-        // come over the bridge, and only while this run lasts.
+        // Every agent gets the katus tools. The CLIs reach them through `katus mcp`: Claude and Codex per run,
+        // agy through its own MCP config, with the run in its environment. In the sandbox they come over
+        // the bridge, and only while this run lasts. The models that call functions themselves (oMLX,
+        // OpenRouter, Apple Intelligence) get them run in the engine; OpenRouter without the personal notes.
+        // The conductor also gets the tools to delegate and open terminals.
         var tools: KatusTools?
+        var toolbox: KatusToolbox?
         var bridgeToken: String?
-        if destination == .claude || destination == .codex, let binary = katusBinary {
-            if !sandboxed {
-                tools = KatusTools(binary: binary, jobID: jobID, run: spec.id, orchestrator: spec.role == .conductor)
-                system += "\n\n" + memoryInstructions(for: job)
-            } else if agentSettings.bridge, bridge.port > 0 {
-                let token = bridge.register(job: jobID, run: spec.id, orchestrator: spec.role == .conductor)
-                bridgeToken = token
-                tools = KatusTools(binary: binary, jobID: jobID, run: spec.id, orchestrator: spec.role == .conductor,
-                                   bridge: .init(endpoint: "host.docker.internal:\(bridge.port)", token: token))
-                system += "\n\n" + memoryInstructions(for: job)
+        if let binary = katusBinary {
+            if destination == .claude || destination == .codex || destination == .agy {
+                if !sandboxed {
+                    tools = KatusTools(binary: binary, jobID: jobID, run: spec.id, orchestrator: spec.role == .conductor)
+                    system += "\n\n" + memoryInstructions(for: job)
+                } else if agentSettings.bridge, bridge.port > 0 {
+                    let token = bridge.register(job: jobID, run: spec.id, orchestrator: spec.role == .conductor)
+                    bridgeToken = token
+                    tools = KatusTools(binary: binary, jobID: jobID, run: spec.id, orchestrator: spec.role == .conductor,
+                                       bridge: .init(endpoint: "host.docker.internal:\(bridge.port)", token: token))
+                    system += "\n\n" + memoryInstructions(for: job)
+                }
+            } else {
+                toolbox = KatusToolbox(jobID: jobID, run: spec.id, personal: destination != .openrouter)
+                system += "\n\n" + (destination == .openrouter && !memory.isolates(job)
+                                       ? Self.impersonalMemoryInstructions : memoryInstructions(for: job))
             }
         }
         defer { if let bridgeToken { bridge.withdraw(bridgeToken) } }
@@ -683,6 +704,7 @@ public actor Engine {
                                    review: review, ask: ask, inbox: inbox,
                                    effort: spec.reasoning ?? spec.effort.flatMap { ReasoningEffort(rawValue: $0.rawValue) },
                                    lifetime: spec.lifetime)
+        request.toolbox = toolbox
         if sandboxed {
             let container = try sandboxRun(job: job, workdir: workdir, run: spec.id)
             request.sandbox = container

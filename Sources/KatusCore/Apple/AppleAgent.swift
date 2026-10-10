@@ -21,8 +21,14 @@ public struct AppleAgent: Agent {
                         throw AgentError(message: "Apple Intelligence is not available on this Mac. Turn on local models (oMLX) in Settings.")
                     }
                     var reply = ""
+                    // The katus tools, as Apple's tools; each call shows in the timeline like any agent's.
+                    let tools = request.toolbox.map { toolbox in
+                        AppleKatusTool.all(toolbox) { call in
+                            if let call { continuation.yield(.tool(name: call.name, detail: call.detail)) } else { continuation.yield(.toolDone) }
+                        }
+                    } ?? []
                     func stream(_ model: SystemLanguageModel) async throws {
-                        let session = LanguageModelSession(model: model, instructions: request.system ?? "")
+                        let session = LanguageModelSession(model: model, tools: tools, instructions: request.system ?? "")
                         for try await snapshot in session.streamResponse(to: Self.prompt(request)) {
                             let text = snapshot.content
                             if text.hasPrefix(reply) {

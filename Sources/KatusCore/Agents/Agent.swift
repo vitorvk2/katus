@@ -168,6 +168,8 @@ public struct AgentRequest: Sendable {
     public var lifetime: AgentLifetime?
     /// Runs the agent in a container instead of on the Mac (Claude and Codex).
     public var sandbox: SandboxRun?
+    /// The katus tools for agents that call functions themselves (the HTTP models, Apple Intelligence).
+    public var toolbox: KatusToolbox?
 
     public init(prompt: String, system: String? = nil, cwd: URL, session: String? = nil, model: String? = nil,
                 history: [ChatMessage] = [], jsonSchema: String? = nil, noTools: Bool = false, tools: KatusTools? = nil,
