@@ -13,6 +13,8 @@ final class AppModel {
     private(set) var connection: Connection = .connecting
     private(set) var status: EngineStatus?
     private(set) var jobs: [Job] = []
+    /// Jobs in Recently Deleted, most recently deleted first.
+    private(set) var deletedJobs: [Job] = []
     /// Folders of jobs the user keeps together, by name.
     private(set) var projects: [Project] = []
     /// The project the next job started from the main window goes in ("New Job in Project").
@@ -355,15 +357,19 @@ final class AppModel {
             async let approvals = parts.contains(.requests) ? link.call(Request(op: .approvals)).approvals : nil
             async let questions = parts.contains(.requests) ? link.call(Request(op: .questions)).questions : nil
             async let projects = parts.contains(.projects) ? link.call(Request(op: .projects)).projects : nil
+            async let deleted = parts.contains(.jobs) ? link.call(Request(op: .deletedJobs)).jobs : nil
             let fetched = try await (jobs: jobs, decisions: decisions, status: status, proposals: proposals,
                                      knowledge: knowledge, settings: settings, approvals: approvals, questions: questions,
-                                     projects: projects)
+                                     projects: projects, deleted: deleted)
             // A newer refresh is out and writes what it fetched; what only this one fetched comes again.
             guard generation == refreshGeneration else {
                 scheduleRefresh(parts)
                 return
             }
-            if parts.contains(.jobs) { self.jobs = fetched.jobs ?? [] }
+            if parts.contains(.jobs) {
+                self.jobs = fetched.jobs ?? []
+                self.deletedJobs = fetched.deleted ?? []
+            }
             if parts.contains(.decisions) { self.decisions = fetched.decisions ?? [] }
             if parts.contains(.status) { self.status = fetched.status }
             if parts.contains(.memory) {

@@ -46,6 +46,12 @@ public enum Operation: String, Codable, Sendable {
     case renameJob
     /// Moves the job to the folder in `path`, or to its own folder when there is none.
     case setJobFolder
+    /// Moves the job to Recently Deleted; it goes for good after a week.
+    case deleteJob
+    case restoreJob
+    /// Removes a job in Recently Deleted for good, now.
+    case purgeJob
+    case deletedJobs
     /// The rules in force for `path`, as the guard sees them.
     case folderPolicy
     /// What the guard would do with a command (`text`) run in `path`, without running it.

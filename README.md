@@ -123,6 +123,12 @@ behind and marks those jobs as interrupted. An agent that prints nothing for `ag
 while it waits neither on you nor on its subtasks is taken as stuck: it is stopped and its turn
 fails saying so.
 
+### Deleting
+
+Delete a job from its menu, the trash button in its toolbar or ⌘⌫. It waits in Recently Deleted at
+the bottom of the sidebar, where it can be restored, for 7 days; then the engine removes it for good
+with its folder (a worktree's branch is kept). `katus delete <job>` and `katus restore <job>` do the same.
+
 ### Compacting
 
 A long conversation can be folded into a summary: type `/compact` in its composer (or

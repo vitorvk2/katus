@@ -68,6 +68,9 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
     public var worktree: Worktree?
     /// The project the job belongs to, if the user put it in one.
     public var projectID: String?
+    /// Set when the user deleted the job: it waits in Recently Deleted and is removed for good after
+    /// `Job.deletionDays`.
+    public var deletedAt: Date?
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -80,6 +83,14 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
         self.projectID = projectID
         self.createdAt = .now
         self.updatedAt = .now
+    }
+
+    /// How long a deleted job can still be restored.
+    public static let deletionDays = 7
+
+    /// When a deleted job goes for good.
+    public var purgeDate: Date? {
+        deletedAt.map { $0.addingTimeInterval(TimeInterval(Self.deletionDays * 86_400)) }
     }
 
     public static func newID() -> String {

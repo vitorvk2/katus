@@ -266,6 +266,25 @@ public final class EngineServer: @unchecked Sendable {
             try await engine.deleteProject(id)
             try await connection.write(Response(kind: .ok))
 
+        case .deleteJob:
+            var r = Response(kind: .ok)
+            r.job = try await engine.delete(job: try resolve(request.jobID))
+            try await connection.write(r)
+
+        case .restoreJob:
+            var r = Response(kind: .ok)
+            r.job = try await engine.restore(job: try resolve(request.jobID))
+            try await connection.write(r)
+
+        case .purgeJob:
+            try await engine.purge(job: try resolve(request.jobID))
+            try await connection.write(Response(kind: .ok))
+
+        case .deletedJobs:
+            var r = Response(kind: .ok)
+            r.jobs = try store.deletedJobs()
+            try await connection.write(r)
+
         case .renameJob:
             guard let title = request.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else {
                 throw KatusError("renameJob needs a title")

@@ -2,12 +2,15 @@ import KatusCore
 import SwiftUI
 
 /// A project in the sidebar: a folder that opens on its jobs. Jobs dragged onto it move in.
-struct ProjectFolder<JobMenu: View>: View {
+/// Each row keeps its own menu: the project's menu is on the folder's label only, or it would take
+/// the place of the jobs' menus inside it.
+struct ProjectFolder<JobMenu: View, ProjectMenu: View>: View {
     let project: Project
     let jobs: [Job]
     let waiting: Set<String>
     @Binding var isExpanded: Bool
     @ViewBuilder let jobMenu: (Job) -> JobMenu
+    @ViewBuilder let projectMenu: () -> ProjectMenu
     let onDrop: ([String]) -> Void
 
     var body: some View {
@@ -25,6 +28,7 @@ struct ProjectFolder<JobMenu: View>: View {
             }
         } label: {
             ProjectLabel(project: project, jobs: jobs, waiting: waiting)
+                .contextMenu { projectMenu() }
                 .dropDestination(for: String.self) { ids, _ in
                     onDrop(ids)
                     return !ids.isEmpty

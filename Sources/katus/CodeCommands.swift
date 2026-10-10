@@ -97,6 +97,34 @@ struct Tell: AsyncParsableCommand {
     }
 }
 
+struct Delete: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Move a job to Recently Deleted; it can be restored for \(Job.deletionDays) days, then it goes for good.")
+
+    @Argument(help: "Job id or unique prefix.")
+    var id: String
+
+    func run() async throws {
+        var request = Request(op: .deleteJob)
+        request.jobID = id
+        let job = try await EngineClient().call(request).job
+        print("Deleted \(job?.title ?? id). Restore it with `katus restore \(job?.id ?? id)` until \(job?.purgeDate?.formatted(date: .abbreviated, time: .shortened) ?? "next week").")
+    }
+}
+
+struct Restore: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Bring a job back from Recently Deleted.")
+
+    @Argument(help: "Job id or unique prefix.")
+    var id: String
+
+    func run() async throws {
+        var request = Request(op: .restoreJob)
+        request.jobID = id
+        print("Restored \(try await EngineClient().call(request).job?.title ?? id).")
+    }
+}
+
 struct Compact: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Fold a job's conversation into a summary; its next turn starts fresh from it (like /compact).")

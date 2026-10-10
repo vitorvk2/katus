@@ -61,6 +61,48 @@ extension AppModel {
         }
     }
 
+    /// Moves the job to Recently Deleted; it can be restored for a week.
+    func delete(job jobID: String) {
+        if selection == .job(jobID) { selection = .newJob }
+        Task {
+            var request = Request(op: .deleteJob)
+            request.jobID = jobID
+            do {
+                _ = try await call(request)
+            } catch {
+                actionError = "Could not delete the job: \(error.localizedDescription)"
+            }
+            await refresh(.jobs)
+        }
+    }
+
+    func restore(job jobID: String) {
+        Task {
+            var request = Request(op: .restoreJob)
+            request.jobID = jobID
+            do {
+                _ = try await call(request)
+            } catch {
+                actionError = "Could not restore the job: \(error.localizedDescription)"
+            }
+            await refresh(.jobs)
+        }
+    }
+
+    /// Removes a job in Recently Deleted for good.
+    func purge(job jobID: String) {
+        Task {
+            var request = Request(op: .purgeJob)
+            request.jobID = jobID
+            do {
+                _ = try await call(request)
+            } catch {
+                actionError = "Could not delete the job: \(error.localizedDescription)"
+            }
+            await refresh(.jobs)
+        }
+    }
+
     /// Moves without waiting, reporting a failure as an alert.
     func moveLater(job jobID: String, to projectID: String?) {
         Task {

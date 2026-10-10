@@ -52,6 +52,26 @@ import Testing
         #expect(try copy.job("jb")?.title == "still in the log")
     }
 
+    @Test func deletedJobsWaitAWeekThenGoWithEverythingTheyHad() throws {
+        let store = try makeStore()
+        var job = Job(id: "jd", title: "to delete", isPrivate: false, cwd: nil)
+        try store.save(job)
+        try store.save(Job(id: "jk", title: "to keep", isPrivate: false, cwd: nil))
+        try store.insert(Event(jobID: "jd", kind: .input, text: "hi"))
+        try store.saveSession(jobID: "jd", destination: .claude, session: "s")
+        job.deletedAt = .now
+        try store.save(job)
+        #expect(try store.jobs().map(\.id) == ["jk"])
+        #expect(try store.deletedJobs().map(\.id) == ["jd"])
+        #expect(try store.expiredJobs().isEmpty)
+        #expect(try store.expiredJobs(now: .now.addingTimeInterval(8 * 86_400)).map(\.id) == ["jd"])
+
+        try store.purge(job: "jd")
+        #expect(try store.job("jd") == nil)
+        #expect(try store.events(of: "jd").isEmpty)
+        #expect(try store.session(jobID: "jd", destination: .claude) == nil)
+    }
+
     @Test func turnsPairInputsWithReplies() throws {
         let store = try makeStore()
         try store.save(Job(id: "j2", title: "t", isPrivate: false, cwd: nil))

@@ -13,6 +13,8 @@ struct Sidebar: View {
     @State private var choosingFolder: String?
     /// Projects the user closed; new ones start open.
     @AppStorage("collapsedProjects") private var collapsed = ""
+    @AppStorage("showsDeletedJobs") private var showsDeleted = false
+    @State private var purging: Job?
 
     /// What the name field is for.
     enum ProjectNaming {
@@ -55,10 +57,10 @@ struct Sidebar: View {
                 Section {
                     ForEach(model.projects) { project in
                         ProjectFolder(project: project, jobs: model.jobs(in: project), waiting: waiting,
-                                      isExpanded: expansion(of: project), jobMenu: jobMenu) { ids in
+                                      isExpanded: expansion(of: project), jobMenu: jobMenu,
+                                      projectMenu: { projectMenu(project) }) { ids in
                             for id in ids { model.moveLater(job: id, to: project.id) }
                         }
-                        .contextMenu { projectMenu(project) }
                     }
                     if model.projects.isEmpty {
                         Button("New Project…", systemImage: "folder.badge.plus", action: newProject)
@@ -86,6 +88,20 @@ struct Sidebar: View {
                     }
                 }
             }
+            if query.isEmpty, !model.deletedJobs.isEmpty {
+                Section("Recently Deleted", isExpanded: $showsDeleted) {
+                    ForEach(model.deletedJobs) { job in
+                        DeletedJobRow(job: job)
+                            .contextMenu {
+                                Button("Restore", systemImage: "arrow.uturn.backward") { model.restore(job: job.id) }
+                                Button("Delete Now…", systemImage: "trash", role: .destructive) { purging = job }
+                            }
+                    }
+                }
+            }
+        }
+        .onDeleteCommand {
+            if case .job(let id) = selection { model.delete(job: id) }
         }
         .searchable(text: $query, placement: .sidebar, prompt: "Search jobs")
         .overlay {
@@ -110,6 +126,13 @@ struct Sidebar: View {
                       allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result, let job = choosingFolder { model.setFolder(job: job, to: url.path) }
             choosingFolder = nil
+        }
+        .confirmationDialog("Delete “\(purging?.title ?? "")” now?",
+                            isPresented: Binding(get: { purging != nil }, set: { if !$0 { purging = nil } }),
+                            presenting: purging) { job in
+            Button("Delete Now", role: .destructive) { model.purge(job: job.id) }
+        } message: { _ in
+            Text("It can't be restored afterwards.")
         }
         .confirmationDialog("Delete “\(deleting?.name ?? "")”?",
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
@@ -153,6 +176,9 @@ struct Sidebar: View {
         if job.projectID != nil {
             Button("Remove from Project") { model.moveLater(job: job.id, to: nil) }
         }
+        Divider()
+        Button("Delete", systemImage: "trash", role: .destructive) { model.delete(job: job.id) }
+            .disabled(job.status == .running)
     }
 
     @ViewBuilder

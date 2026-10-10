@@ -68,6 +68,9 @@ struct JobDetail: View {
                 }
                 if job?.status == .running {
                     Button("Stop", systemImage: "stop.fill", action: stop)
+                } else if job != nil {
+                    Button("Delete", systemImage: "trash", action: delete)
+                        .help("Move this job to Recently Deleted (⌘⌫); it can be restored for \(Job.deletionDays) days")
                 }
             }
         }
@@ -98,6 +101,10 @@ struct JobDetail: View {
 
     private func stop() {
         model.cancel(jobID)
+    }
+
+    private func delete() {
+        model.delete(job: jobID)
     }
 
     private func toggleInspector() {

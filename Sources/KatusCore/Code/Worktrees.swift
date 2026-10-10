@@ -106,6 +106,15 @@ public struct Worktrees: Sendable {
         }
     }
 
+    /// Removes the worktree's folder and keeps its branch, so work nobody merged is not lost with it.
+    public func retire(_ worktree: Worktree) async {
+        let repo = URL(fileURLWithPath: worktree.repo)
+        if FileManager.default.fileExists(atPath: worktree.path) {
+            _ = try? await Git.run(["worktree", "remove", "--force", worktree.path], in: repo)
+        }
+        _ = try? await Git.run(["worktree", "prune"], in: repo)
+    }
+
     // MARK: Review
 
     /// Everything the job changed since its base commit, including files the agents did not commit.

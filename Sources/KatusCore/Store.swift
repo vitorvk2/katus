@@ -160,6 +160,11 @@ public final class Store: Sendable {
             }
             try db.create(index: "job_on_projectID", on: "job", columns: ["projectID"])
         }
+        migrator.registerMigration("v7-deleted-jobs") { db in
+            try db.alter(table: "job") { t in
+                t.add(column: "deletedAt", .datetime)
+            }
+        }
         try migrator.migrate(db)
     }
 
@@ -181,8 +186,25 @@ public final class Store: Sendable {
         }
     }
 
+    /// Jobs not deleted, most recent first.
     public func jobs(limit: Int = 30) throws -> [Job] {
-        try db.read { try Job.order(Column("updatedAt").desc).limit(limit).fetchAll($0) }
+        try db.read { try Job.filter(Column("deletedAt") == nil).order(Column("updatedAt").desc).limit(limit).fetchAll($0) }
+    }
+
+    /// Jobs in Recently Deleted, most recently deleted first.
+    public func deletedJobs() throws -> [Job] {
+        try db.read { try Job.filter(Column("deletedAt") != nil).order(Column("deletedAt").desc).fetchAll($0) }
+    }
+
+    /// Deleted jobs whose time to be restored is over.
+    public func expiredJobs(now: Date = .now) throws -> [Job] {
+        let cutoff = now.addingTimeInterval(-TimeInterval(Job.deletionDays * 86_400))
+        return try db.read { try Job.filter(Column("deletedAt") != nil && Column("deletedAt") < cutoff).fetchAll($0) }
+    }
+
+    /// Removes the job for good, with its events, routing decisions and sessions.
+    public func purge(job id: String) throws {
+        try db.write { db in _ = try Job.deleteOne(db, key: id) }
     }
 
     public func latestJob() throws -> Job? {
@@ -333,7 +355,9 @@ public final class Store: Sendable {
 
     /// Non-private jobs that have a capsule, for the memory index.
     public func jobsWithCapsule() throws -> [Job] {
-        try db.read { try Job.filter(Column("capsule") != nil && Column("isPrivate") == false).fetchAll($0) }
+        try db.read {
+            try Job.filter(Column("capsule") != nil && Column("isPrivate") == false && Column("deletedAt") == nil).fetchAll($0)
+        }
     }
 
     // MARK: Projects

@@ -1074,6 +1074,51 @@ public actor Engine {
         return await toolGuard.review(call, context: context, preferred: agentSettings.activeGatekeeper, gemmaAllowed: localModelsOn)
     }
 
+    // MARK: Deleting
+
+    /// Moves the job to Recently Deleted: it can be restored for a week, then it goes for good.
+    /// Its terminals stop; a running job must be stopped first.
+    public func delete(job jobID: String) async throws -> Job? {
+        guard runs[jobID] == nil else { throw KatusError("The job is running. Stop it first, then delete it.") }
+        guard try store.job(jobID) != nil else { throw KatusError("job \(jobID) not found") }
+        for session in terminals.values where session.snapshot.jobID == jobID {
+            try? closeTerminal(session.id, dismiss: true)
+        }
+        update(jobID) { $0.deletedAt = .now }
+        await memory.refreshJobs()
+        return try store.job(jobID)
+    }
+
+    public func restore(job jobID: String) async throws -> Job? {
+        update(jobID) { $0.deletedAt = nil }
+        await memory.refreshJobs()
+        return try store.job(jobID)
+    }
+
+    /// Removes a deleted job for good: its records, its folder, and its worktree's folder (the branch
+    /// stays, so work nobody merged is not lost with it).
+    public func purge(job jobID: String) async throws {
+        guard let job = try store.job(jobID) else { return }
+        guard job.deletedAt != nil else { throw KatusError("Only a job in Recently Deleted can be removed for good.") }
+        if let worktree = job.worktree { await worktrees.retire(worktree) }
+        try? FileManager.default.removeItem(at: Paths.jobFolder(jobID))
+        try store.purge(job: jobID)
+        await memory.refreshJobs()
+    }
+
+    /// Removes the deleted jobs whose week is over. The engine runs it at start and then every hour.
+    public func purgeExpired() async {
+        let expired = (try? store.expiredJobs()) ?? []
+        for job in expired {
+            do {
+                try await purge(job: job.id)
+            } catch {
+                Log.warn("could not remove deleted job \(job.id): \(error.localizedDescription)")
+            }
+        }
+        if !expired.isEmpty { Log.info("removed \(expired.count) job(s) deleted over \(Job.deletionDays) days ago") }
+    }
+
     // MARK: Renaming and folders
 
     public func rename(job jobID: String, to title: String) throws -> Job? {
