@@ -16,6 +16,13 @@ struct JobRow: View {
                     }
                     Text(job.updatedAt, format: .dateTime.hour().minute())
                         .foregroundStyle(.secondary)
+                    if let folder = job.cwd {
+                        Label(URL(fileURLWithPath: folder).lastPathComponent, systemImage: "folder")
+                            .labelStyle(FolderLabelStyle())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .help((folder as NSString).abbreviatingWithTildeInPath)
+                    }
                     if let worktree = job.worktree {
                         Image(systemName: "arrow.triangle.branch")
                             .foregroundStyle(.secondary)
@@ -33,5 +40,15 @@ struct JobRow: View {
             }
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// A small folder icon right against the folder's name, to fit the row's caption.
+private struct FolderLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 2) {
+            configuration.icon.imageScale(.small)
+            configuration.title
+        }
     }
 }

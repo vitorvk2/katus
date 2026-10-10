@@ -9,8 +9,10 @@ struct Sidebar: View {
     @State private var naming: ProjectNaming?
     @State private var name = ""
     @State private var deleting: Project?
-    /// The job whose working folder is being picked from disk.
-    @State private var choosingFolder: String?
+    /// The job whose working folder is being picked from disk. Kept apart from the panel's flag:
+    /// SwiftUI clears that one before it hands over the folder picked.
+    @State private var folderJob: String?
+    @State private var choosingFolder = false
     /// Projects the user closed; new ones start open.
     @AppStorage("collapsedProjects") private var collapsed = ""
     @AppStorage("showsDeletedJobs") private var showsDeleted = false
@@ -122,10 +124,9 @@ struct Sidebar: View {
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) {}
         }
-        .fileImporter(isPresented: Binding(get: { choosingFolder != nil }, set: { if !$0 { choosingFolder = nil } }),
-                      allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result, let job = choosingFolder { model.setFolder(job: job, to: url.path) }
-            choosingFolder = nil
+        .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result, let job = folderJob { model.setFolder(job: job, to: url.path) }
+            folderJob = nil
         }
         .confirmationDialog("Delete “\(purging?.title ?? "")” now?",
                             isPresented: Binding(get: { purging != nil }, set: { if !$0 { purging = nil } }),
@@ -160,7 +161,10 @@ struct Sidebar: View {
                     }
                 }
             }
-            Button("Choose Folder…") { choosingFolder = job.id }
+            Button("Choose Folder…") {
+                folderJob = job.id
+                choosingFolder = true
+            }
             if job.cwd != nil {
                 Button("No Folder") { model.setFolder(job: job.id, to: nil) }
             }
