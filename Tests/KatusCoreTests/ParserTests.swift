@@ -169,8 +169,15 @@ import Testing
         #expect(try p.parse(active) == [.tool(name: AgentEvent.compaction, detail: "")])
         #expect(try p.parse(done) == [.toolDone])
         #expect(try p.parse(done).isEmpty)
-        let shell = #"{"event":"step_update","step_update":{"step_index":5,"state":"DONE","step_type":"run_command","title":"ls"}}"#
-        #expect(try p.parse(shell) == [.tool(name: "run_command", detail: "ls"), .toolDone])
+        // Recorded from agy 1.3.3: a tool step names the tool and its parameters.
+        let shell = #"{"event":"step_update","step_update":{"step_index":5,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls -la"}}}}"#
+        #expect(try p.parse(shell) == [.tool(name: "shell", detail: "ls -la")])
+        let read = #"{"event":"step_update","step_update":{"step_index":6,"state":"DONE","step_type":"tool","tool_name":"view_file","tool_info":{"name":"view_file","parameters":{"AbsolutePath":"/repo/nota.txt"},"output":"2 lines"}}}"#
+        #expect(try p.parse(read) == [.tool(name: "read", detail: "/repo/nota.txt"), .toolDone])
+        let unknown = #"{"event":"step_update","step_update":{"step_index":7,"state":"ACTIVE","step_type":"tool","tool_name":"browser_click","tool_info":{"parameters":{"Index":3}}}}"#
+        #expect(try p.parse(unknown).first == .tool(name: "browser_click", detail: summarize(JSONValue.parse(#"{"Index":3}"#))))
+        // Steps that are the agent's own planning are not tools.
+        #expect(try p.parse(#"{"event":"step_update","step_update":{"step_index":8,"state":"DONE","step_type":"planner_response"}}"#).isEmpty)
     }
 
     @Test func contextOverflowDetection() throws {
