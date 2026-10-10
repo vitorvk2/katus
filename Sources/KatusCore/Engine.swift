@@ -11,9 +11,10 @@ public struct Submission: Codable, Sendable {
     public var cwd: String?
     /// The project a new job goes in; a continued job keeps its own.
     public var projectID: String?
+    public var attachments: [String]?
 
     public init(text: String, jobID: String, isNew: Bool, destination: Destination? = nil, isPrivate: Bool = false,
-                cwd: String? = nil, projectID: String? = nil) {
+                cwd: String? = nil, projectID: String? = nil, attachments: [String]? = nil) {
         self.text = text
         self.jobID = jobID
         self.isNew = isNew
@@ -21,6 +22,7 @@ public struct Submission: Codable, Sendable {
         self.isPrivate = isPrivate
         self.cwd = cwd
         self.projectID = projectID
+        self.attachments = attachments
     }
 }
 
@@ -350,7 +352,11 @@ public actor Engine {
     // MARK: Turn
 
     private func runTurn(_ start: Job, _ submission: Submission) async {
-        var analysis = Rules.analyze(submission.text)
+        var text = submission.text
+        if let attachments = submission.attachments, !attachments.isEmpty {
+            text += "\n\n" + attachments.map { "Attached: \($0)" }.joined(separator: "\n")
+        }
+        var analysis = Rules.analyze(text)
         if let forced = submission.destination { analysis.forced = forced }
         let jobID = start.id
         let isPrivate = start.isPrivate || analysis.isPrivate
@@ -889,11 +895,15 @@ public actor Engine {
     }
 
     /// Steers a delegated agent at work, or gives a finished one a follow-up in the same session.
-    public func message(delegation id: String, text: String) async throws {
+    public func message(delegation id: String, text: String, attachments: [String]? = nil) async throws {
+        var final = text
+        if let attachments = attachments, !attachments.isEmpty {
+            final += "\n\n" + attachments.map { "Attached: \($0)" }.joined(separator: "\n")
+        }
         guard let delegation = delegations[id] else { throw KatusError("No agent \(id) in this job.") }
         if delegation.state == .running {
-            guard await inboxes[id]?.post(text) == true else { throw KatusError("Agent \(id) cannot take messages right now.") }
-            await record(Event(jobID: delegation.jobID, kind: .steer, destination: delegation.destination, text: text,
+            guard await inboxes[id]?.post(final) == true else { throw KatusError("Agent \(id) cannot take messages right now.") }
+            await record(Event(jobID: delegation.jobID, kind: .steer, destination: delegation.destination, text: final,
                                data: .object(["run": .string(id)])))
             return
         }
@@ -901,14 +911,14 @@ public actor Engine {
         delegations[id]?.state = .running
         delegations[id]?.reply = nil
         delegations[id]?.error = nil
-        let spec = RunSpec(destination: delegation.destination, prompt: text, resume: delegationSessions[id],
+        let spec = RunSpec(destination: delegation.destination, prompt: final, resume: delegationSessions[id],
                            effort: delegation.effort, parent: mainRuns[delegation.jobID], role: .delegate, id: id,
                            title: delegation.title, workdir: delegationWorktrees[id]?.directory ?? jobFolder(delegation.jobID),
                            delegated: true)
         delegationTasks[id] = Task { await self.runDelegation(spec, jobID: delegation.jobID) }
         // A follow-up is a message to the agent too, shown like one (once the run is taken, so a second
         // message meanwhile steers it instead of starting another).
-        await record(Event(jobID: delegation.jobID, kind: .steer, destination: delegation.destination, text: text,
+        await record(Event(jobID: delegation.jobID, kind: .steer, destination: delegation.destination, text: final,
                            data: .object(["run": .string(id)])))
     }
 
@@ -1351,9 +1361,13 @@ public actor Engine {
     // MARK: Steering
 
     /// Sends a message to the agent working on the job right now. False when none is running.
-    public func steer(_ jobID: String, text: String) async -> Bool {
-        guard let run = mainRuns[jobID], let inbox = inboxes[run], await inbox.post(text) else { return false }
-        await record(Event(jobID: jobID, kind: .steer, destination: runAgents[run], text: text,
+    public func steer(_ jobID: String, text: String, attachments: [String]? = nil) async -> Bool {
+        var final = text
+        if let attachments = attachments, !attachments.isEmpty {
+            final += "\n\n" + attachments.map { "Attached: \($0)" }.joined(separator: "\n")
+        }
+        guard let run = mainRuns[jobID], let inbox = inboxes[run], await inbox.post(final) else { return false }
+        await record(Event(jobID: jobID, kind: .steer, destination: runAgents[run], text: final,
                            data: .object(["run": .string(run)])))
         return true
     }

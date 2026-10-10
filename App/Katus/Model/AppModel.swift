@@ -474,7 +474,7 @@ final class AppModel {
 
     @discardableResult
     func submit(_ text: String, continuing jobID: String? = nil, destination: Destination? = nil,
-                isPrivate: Bool = false, cwd: String? = nil, projectID: String? = nil) async throws -> Job {
+                isPrivate: Bool = false, cwd: String? = nil, projectID: String? = nil, attachments: [String]? = nil) async throws -> Job {
         var request = Request(op: .submit)
         request.projectID = projectID
         request.text = text
@@ -483,6 +483,7 @@ final class AppModel {
         request.isPrivate = isPrivate
         request.cwd = cwd
         request.follow = false
+        request.attachments = attachments
         guard let job = try await link.call(request).job else { throw KatusError("the engine did not start a job") }
         upsert(job)
         return job

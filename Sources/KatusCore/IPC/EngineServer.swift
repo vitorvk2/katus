@@ -237,8 +237,11 @@ public final class EngineServer: @unchecked Sendable {
             try await connection.write(Response(kind: .ok))
 
         case .steer:
-            guard let text = request.text, !text.isEmpty else { throw KatusError("steer needs text") }
-            guard await engine.steer(try resolve(request.jobID), text: text) else {
+            let hasText = request.text?.isEmpty == false
+            let hasAttachments = request.attachments?.isEmpty == false
+            guard hasText || hasAttachments else { throw KatusError("steer needs text or attachments") }
+            let text = request.text ?? ""
+            guard await engine.steer(try resolve(request.jobID), text: text, attachments: request.attachments) else {
                 throw KatusError("No agent is working on that job right now. Send it as a new message instead.")
             }
             try await connection.write(Response(kind: .ok))
@@ -350,8 +353,11 @@ public final class EngineServer: @unchecked Sendable {
             try await connection.write(r)
 
         case .messageDelegation:
-            guard let id = request.runID, let text = request.text else { throw KatusError("messageDelegation needs runID and text") }
-            try await engine.message(delegation: id, text: text)
+            let hasText = request.text?.isEmpty == false
+            let hasAttachments = request.attachments?.isEmpty == false
+            guard let id = request.runID, (hasText || hasAttachments) else { throw KatusError("messageDelegation needs runID and text or attachments") }
+            let text = request.text ?? ""
+            try await engine.message(delegation: id, text: text, attachments: request.attachments)
             try await connection.write(Response(kind: .ok))
 
         case .stopDelegation:
@@ -435,9 +441,10 @@ public final class EngineServer: @unchecked Sendable {
     }
 
     private func submit(_ request: Request, on connection: LineConnection) async throws {
-        guard let text = request.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw KatusError("empty request")
-        }
+        let hasText = request.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        let hasAttachments = request.attachments?.isEmpty == false
+        guard hasText || hasAttachments else { throw KatusError("empty request") }
+        let text = request.text ?? ""
         var jobID = Job.newID()
         var isNew = true
         if let prefix = request.jobID {
@@ -455,7 +462,7 @@ public final class EngineServer: @unchecked Sendable {
         do {
             job = try await engine.submit(Submission(text: text, jobID: jobID, isNew: isNew, destination: request.destination,
                                                      isPrivate: request.isPrivate ?? false, cwd: request.cwd,
-                                                     projectID: request.projectID))
+                                                     projectID: request.projectID, attachments: request.attachments))
         } catch {
             if let (token, _) = subscription { await engine.hub.unsubscribe(token) }
             throw KatusError(error.localizedDescription)

@@ -94,6 +94,7 @@ public struct Request: Codable, Sendable {
     /// Vault-qualified note, e.g. `Notes/memoria/Perfil.md`.
     public var path: String?
     public var title: String?
+    public var attachments: [String]?
     public var content: String?
     public var aboutUser: Bool?
     public var approve: Bool?

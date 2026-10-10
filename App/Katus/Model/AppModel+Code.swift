@@ -86,11 +86,12 @@ extension AppModel {
     }
 
     /// A message for an agent at work: the job's own agent, or one the conductor delegated to.
-    func message(_ text: String, jobID: String, run: String?, delegated: Bool) async throws {
+    func message(_ text: String, jobID: String, run: String?, delegated: Bool, attachments: [String]? = nil) async throws {
         var request = Request(op: delegated ? .messageDelegation : .steer)
         request.jobID = jobID
         request.runID = run
         request.text = text
+        request.attachments = attachments
         _ = try await call(request)
     }
 
