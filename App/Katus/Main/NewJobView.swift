@@ -1,13 +1,11 @@
 import KatusCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Starts a job from the main window. Like the panel, a new job begins with no context.
 struct NewJobView: View {
     @Environment(AppModel.self) private var model
     @State private var text = ""
     @State private var attachments: [URL] = []
-    @State private var showFilePicker = false
     @State private var destination: Destination?
     @State private var isPrivate = false
     @State private var folder: String?
@@ -23,7 +21,6 @@ struct NewJobView: View {
                 AttachmentsView(attachments: $attachments)
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
-                
                 TextField("Describe the job. Start with @codex or @claude to pick the agent yourself.",
                           text: $text, axis: .vertical)
                     .textFieldStyle(.plain)
@@ -35,23 +32,10 @@ struct NewJobView: View {
                     .padding(16)
             }
             .glassEffect(.regular, in: .rect(cornerRadius: Metrics.composerCorner))
-            .attachmentsDropAndPaste(attachments: $attachments)
-            .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                if let urls = try? result.get() {
-                    for url in urls where !attachments.contains(url) {
-                        attachments.append(url)
-                    }
-                }
-            }
+            .attachmentsDropAndPaste(attachments: $attachments, focused: $focused)
 
             HStack(spacing: 14) {
-                Button(action: { showFilePicker = true }) {
-                    Image(systemName: "plus.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .font(.title2)
-                
+                AttachButton(attachments: $attachments)
                 MicButton(isRecording: voice.phase == .recording,
                           isTranscribing: voice.phase == .transcribing,
                           level: voice.level,

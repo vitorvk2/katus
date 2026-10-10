@@ -366,10 +366,17 @@ public actor Engine {
 
         let continuing = submission.isNew ? nil : start
         let corrections = (try? store.corrections()) ?? []
+        // Attached files are opened by the agent itself, which only the CLI agents can do.
+        let attached = submission.attachments?.isEmpty == false
+        let openers = available.filter(\.isCLI)
         let route = await router.route(analysis, privateJob: isPrivate, continuing: continuing, corrections: corrections,
-                                       available: available,
+                                       available: attached && !isPrivate && !openers.isEmpty ? openers : available,
                                        gatekeeperModel: agentSettings.activeGatekeeper,
                                        gemmaAllowed: localModelsOn)
+        if attached, !route.destination.isCLI {
+            await record(Event(jobID: jobID, kind: .warning, destination: route.destination,
+                               text: "\(route.destination.rawValue) cannot open attached files; it only gets their paths"))
+        }
         if submission.isNew, let title = route.title, !title.isEmpty { update(jobID) { $0.title = title } }
         await recordDecision(jobID: jobID, input: analysis.text, route: route)
 
