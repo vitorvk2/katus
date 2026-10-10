@@ -41,6 +41,7 @@ public struct ClaudeAgent: Agent {
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                     "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"]
         if let model = request.model { args += ["--model", model] }
+        if let effort = request.effort { args += ["--effort", effort.rawValue] }
         if let session = request.session { args += ["--resume", session] }
         if let system = request.system, !system.isEmpty { args += ["--append-system-prompt", system] }
         if let schema = request.jsonSchema { args += ["--json-schema", schema] }

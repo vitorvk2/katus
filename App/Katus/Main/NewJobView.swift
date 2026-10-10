@@ -7,6 +7,7 @@ struct NewJobView: View {
     @State private var text = ""
     @State private var attachments: [URL] = []
     @State private var destination: Destination?
+    @State private var effort: ReasoningEffort?
     @State private var isPrivate = false
     @State private var folder: String?
     @State private var project: String?
@@ -41,6 +42,9 @@ struct NewJobView: View {
                           level: voice.level,
                           action: toggleVoice)
                 DestinationPicker(selection: $destination)
+                if destination?.takesEffort == true {
+                    EffortPicker(effort: $effort)
+                }
                 DeskToggle(destination: $destination)
                 PrivacyToggle(isPrivate: $isPrivate)
                 FolderPicker(folder: $folder)
@@ -99,11 +103,13 @@ struct NewJobView: View {
             defer { sending = false }
             do {
                 let job = try await model.submit(typed, destination: destination, isPrivate: isPrivate, cwd: folder,
-                                                 projectID: project, attachments: currentAttachments)
+                                                 projectID: project, attachments: currentAttachments,
+                                                 setsEffort: destination?.takesEffort == true, effort: effort)
                 if destination == .conductor { model.deskJobs[job.id] = true }
                 text = ""
                 attachments.removeAll()
                 destination = nil
+                effort = nil
                 isPrivate = false
                 // The sidebar puts the row in first: a row created already selected can be drawn with a
                 // white highlight that hides its text.

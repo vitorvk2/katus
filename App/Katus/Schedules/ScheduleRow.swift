@@ -78,6 +78,7 @@ struct ScheduleRow: View {
     /// "Weekdays at 08:00 · Claude · new job each run".
     private var when: String {
         var parts = [schedule.rule.summary, schedule.destination?.displayName ?? "Automatic"]
+        if let effort = schedule.effort { parts.append("\(effort.label.lowercased()) effort") }
         parts.append(schedule.continues ? "continues its job" : "new job each run")
         if schedule.isPrivate { parts.append("private") }
         return parts.joined(separator: ", ")

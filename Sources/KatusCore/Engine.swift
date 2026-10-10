@@ -17,6 +17,9 @@ public struct Submission: Codable, Sendable {
     public var scheduleID: String?
     /// The job's agents work in the sandbox (a new job only; a job keeps how it started).
     public var sandboxed = false
+    /// When set, the job's effort becomes `effort` (nil goes back to the agents' own).
+    public var setsEffort = false
+    public var effort: ReasoningEffort?
 
     public init(text: String, jobID: String, isNew: Bool, destination: Destination? = nil, isPrivate: Bool = false,
                 cwd: String? = nil, projectID: String? = nil, attachments: [String]? = nil) {
@@ -353,6 +356,7 @@ public actor Engine {
                       isPrivate: submission.isPrivate, cwd: submission.cwd, projectID: project?.id)
             job.scheduleID = submission.scheduleID
             if submission.sandboxed { job.sandboxed = true }
+            if submission.setsEffort { job.effort = submission.effort }
         } else {
             guard let existing = try store.job(submission.jobID) else { throw KatusError("job \(submission.jobID) not found") }
             job = existing
@@ -360,6 +364,7 @@ public actor Engine {
             job.isPrivate = job.isPrivate || submission.isPrivate
             // A job keeps the folder it started in: its sessions and worktree belong to it.
             if job.cwd == nil, let cwd = submission.cwd { job.cwd = cwd }
+            if submission.setsEffort { job.effort = submission.effort }
             job.updatedAt = .now
         }
         try store.save(job)
@@ -486,6 +491,7 @@ public actor Engine {
                 spec.role = .conductor
                 spec.model = config.models.conductor
             }
+            spec.reasoning = start.effort
             let outcome = try await runAgent(spec, jobID: jobID)
             reply = outcome.reply
             handledBy = outcome.destination
@@ -569,6 +575,8 @@ public actor Engine {
         var resume: String?
         var model: String?
         var effort: Effort?
+        /// The job's effort, set by the user; the delegated runs' `effort` is the conductor's choice.
+        var reasoning: ReasoningEffort?
         var allowFallback = true
         /// A run whose conversation outgrows the agent's context is compacted and tried again, once.
         var compactsOnOverflow = true
@@ -661,7 +669,9 @@ public actor Engine {
         let workdir = try spec.workdir ?? workingDirectory(job)
         var request = AgentRequest(prompt: spec.prompt, system: system, cwd: workdir,
                                    session: session, model: model, history: history, tools: tools,
-                                   review: review, ask: ask, inbox: inbox, effort: spec.effort, lifetime: spec.lifetime)
+                                   review: review, ask: ask, inbox: inbox,
+                                   effort: spec.reasoning ?? spec.effort.flatMap { ReasoningEffort(rawValue: $0.rawValue) },
+                                   lifetime: spec.lifetime)
         if sandboxed {
             let container = try sandboxRun(job: job, workdir: workdir, run: spec.id)
             request.sandbox = container
@@ -1450,14 +1460,19 @@ public actor Engine {
     private func start(_ schedule: Schedule) throws -> Job {
         if schedule.continues, let last = schedule.lastJobID, let job = try store.job(last), job.deletedAt == nil {
             guard runs[last] == nil else { throw KatusError("its job \(last) is still running") }
-            return try submitNow(Submission(text: schedule.prompt, jobID: last, isNew: false, destination: schedule.destination,
-                                            isPrivate: schedule.isPrivate, cwd: schedule.cwd))
+            var next = Submission(text: schedule.prompt, jobID: last, isNew: false, destination: schedule.destination,
+                                  isPrivate: schedule.isPrivate, cwd: schedule.cwd)
+            next.setsEffort = schedule.effort != nil
+            next.effort = schedule.effort
+            return try submitNow(next)
         }
         var submission = Submission(text: schedule.prompt, jobID: Job.newID(), isNew: true, destination: schedule.destination,
                                     isPrivate: schedule.isPrivate, cwd: schedule.cwd, projectID: schedule.projectID)
         submission.title = schedule.name
         submission.scheduleID = schedule.id
         submission.sandboxed = agentSettings.sandboxSchedules
+        submission.setsEffort = schedule.effort != nil
+        submission.effort = schedule.effort
         return try submitNow(submission)
     }
 

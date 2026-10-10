@@ -72,6 +72,8 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
     public var scheduleID: String?
     /// Its agents work in a Docker container that sees only the job's folders (`Sandbox`).
     public var sandboxed: Bool?
+    /// The effort the user set for the job; its turns run with it until it is changed.
+    public var effort: ReasoningEffort?
 
     public var isSandboxed: Bool { sandboxed == true }
     /// Set when the user deleted the job: it waits in Recently Deleted and is removed for good after
@@ -276,4 +278,28 @@ public struct KatusError: Error, LocalizedError, CustomStringConvertible, Sendab
     public init(_ message: String) { self.message = message }
     public var errorDescription: String? { message }
     public var description: String { message }
+}
+
+/// How hard an agent thinks on a job. Claude Code (and the conductor) and agy take it as `--effort`,
+/// Codex per turn; the models that only write text have none.
+public enum ReasoningEffort: String, Codable, Sendable, CaseIterable {
+    case low, medium, high, xhigh, max
+
+    public var label: String {
+        switch self {
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        case .xhigh: "Extra high"
+        case .max: "Max"
+        }
+    }
+
+    /// Codex's models go up to xhigh.
+    var codex: String { self == .max ? "xhigh" : rawValue }
+}
+
+extension Destination {
+    /// Whether a job sent to it can be given an effort.
+    public var takesEffort: Bool { self == .claude || self == .conductor || self == .codex || self == .agy }
 }

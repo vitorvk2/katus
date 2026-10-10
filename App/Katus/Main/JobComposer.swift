@@ -11,6 +11,8 @@ struct JobComposer: View {
     @State private var attachments: [URL] = []
     @FocusState private var focused: Bool
     @State private var destination: Destination?
+    /// The job's effort; shown, and sent, when a specific agent is picked.
+    @State private var effort: ReasoningEffort?
     @State private var voice = VoiceInput()
     @State private var error: String?
     @State private var sending = false
@@ -67,6 +69,10 @@ struct JobComposer: View {
                     if !isRunning {
                         DestinationPicker(selection: $destination)
                             .frame(height: Self.rowHeight)
+                        if destination?.takesEffort == true {
+                            EffortPicker(effort: $effort)
+                                .frame(height: Self.rowHeight)
+                        }
                     }
                     Button("Send", systemImage: "arrow.up.circle.fill", action: send)
                         .labelStyle(.iconOnly)
@@ -85,6 +91,7 @@ struct JobComposer: View {
         .padding(.horizontal, 22)
         .padding(.bottom, 16)
         .padding(.top, 8)
+        .task(id: jobID) { effort = model.job(jobID)?.effort }
     }
 
     private func run(_ command: SlashCommand) {
@@ -138,7 +145,8 @@ struct JobComposer: View {
                 if steering {
                     try await model.message(typed, jobID: jobID, run: nil, delegated: false, attachments: currentAttachments)
                 } else {
-                    try await model.submit(typed, continuing: jobID, destination: destination, attachments: currentAttachments)
+                    try await model.submit(typed, continuing: jobID, destination: destination, attachments: currentAttachments,
+                                           setsEffort: destination?.takesEffort == true, effort: effort)
                     destination = nil
                 }
                 text = ""

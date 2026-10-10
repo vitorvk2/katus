@@ -36,6 +36,9 @@ struct Ask: AsyncParsableCommand {
     @Option(name: [.short, .customLong("agent")], help: "Force a destination.")
     var agent: String?
 
+    @Option(help: "How hard the agent thinks on this job: low, medium, high, xhigh or max (Claude, Codex, agy).")
+    var effort: String?
+
     @Flag(name: .customLong("private"), help: "Keep this job on local models.")
     var isPrivate = false
 
@@ -67,6 +70,13 @@ struct Ask: AsyncParsableCommand {
         if let agent {
             guard let destination = Destination(alias: agent) else { throw ValidationError("Unknown agent: \(agent)") }
             request.destination = destination
+        }
+        if let effort {
+            guard let level = ReasoningEffort(rawValue: effort.lowercased()) else {
+                throw ValidationError("Effort is low, medium, high, xhigh or max.")
+            }
+            request.jobEffort = level
+            request.setsEffort = true
         }
 
         let client = try EngineClient()

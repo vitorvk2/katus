@@ -14,6 +14,7 @@ final class PanelSession {
     var context: [ContextItem] = []
     /// `nil` lets the gatekeeper decide.
     var destination: Destination?
+    var effort: ReasoningEffort?
     var isPrivate = false
     /// Job shown below the input; typing again continues it.
     var jobID: String?

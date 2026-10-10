@@ -63,15 +63,19 @@ import Testing
         let store = try Store(path: FileManager.default.temporaryDirectory.appending(path: "katus-\(UUID().uuidString).sqlite"))
         var schedule = Schedule(name: "Resumo", prompt: "Resuma meus emails", rule: .daily(at: [480], on: [2, 6]),
                                 destination: .claude, continues: true)
+        schedule.effort = .max
         schedule.nextRunAt = Date(timeIntervalSince1970: 2_000_000_000)
         try store.save(schedule)
         let stored = try #require(try store.schedule(schedule.id))
         #expect(stored.name == "Resumo" && stored.rule == schedule.rule && stored.destination == .claude && stored.continues)
+        #expect(stored.effort == .max)
         #expect(stored.nextRunAt == schedule.nextRunAt)
         var job = Job(id: "s1", title: "Resumo", isPrivate: false, cwd: nil)
         job.scheduleID = schedule.id
+        job.effort = .high
         try store.save(job)
         #expect(try store.job("s1")?.scheduleID == schedule.id)
+        #expect(try store.job("s1")?.effort == .high)
         try store.deleteSchedule(schedule.id)
         #expect(try store.schedules().isEmpty)
         #expect(try store.job("s1") != nil)

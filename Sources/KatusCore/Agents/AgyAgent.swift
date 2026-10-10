@@ -14,6 +14,7 @@ public struct AgyAgent: Agent {
     public func run(_ request: AgentRequest) -> AsyncThrowingStream<AgentEvent, Error> {
         var args = ["--output-format", "stream-json", "--input-format", "stream-json", "--disable-slash-commands"]
         if let model = request.model { args += ["--model", model] }
+        if let effort = request.effort { args += ["--effort", effort.rawValue] }
         if let session = request.session { args += ["--conversation", session] }
         args += extraArguments
         var prompt = request.prompt

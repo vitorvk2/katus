@@ -194,6 +194,10 @@ public final class Store: Sendable {
                 t.add(column: "sandboxed", .boolean)
             }
         }
+        migrator.registerMigration("v10-effort") { db in
+            try db.alter(table: "job") { t in t.add(column: "effort", .text) }
+            try db.alter(table: "schedule") { t in t.add(column: "effort", .text) }
+        }
         try migrator.migrate(db)
     }
 

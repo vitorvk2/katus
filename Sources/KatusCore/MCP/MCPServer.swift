@@ -128,6 +128,8 @@ public final class MCPServer: @unchecked Sendable {
                                      "description": .string("Days it runs; leave out for every day.")]),
                 "every_minutes": .object(["type": .string("integer"), "description": .string("Minutes between runs, instead of times.")]),
                 "agent": .object(["type": .string("string"), "enum": agentNames, "description": .string("Leave out to let Katus pick.")]),
+                "effort": .object(["type": .string("string"), "enum": .array(ReasoningEffort.allCases.map { .string($0.rawValue) }),
+                                   "description": .string("How hard the agent thinks, for claude, codex and agy. Leave out for its own.")]),
                 "folder": .object(["type": .string("string"), "description": .string("Folder the runs work in, if any.")]),
                 "continue": .object(["type": .string("boolean"), "description": .string("Each run continues the job of the run before, so it remembers what it found then.")]),
             ], required: ["name", "request"]),
@@ -286,11 +288,13 @@ public final class MCPServer: @unchecked Sendable {
                 lookup.jobID = jobID
                 isPrivate = (try? await engine(lookup).job?.isPrivate) ?? false
             }
+            var schedule = Schedule(name: name, prompt: prompt, rule: rule,
+                                    destination: arguments["agent"]?.string.flatMap(Destination.init(alias:)),
+                                    cwd: arguments["folder"]?.string, isPrivate: isPrivate,
+                                    continues: arguments["continue"]?.bool ?? false)
+            schedule.effort = arguments["effort"]?.string.flatMap(ReasoningEffort.init(rawValue:))
             var request = Request(op: .saveSchedule)
-            request.schedule = Schedule(name: name, prompt: prompt, rule: rule,
-                                        destination: arguments["agent"]?.string.flatMap(Destination.init(alias:)),
-                                        cwd: arguments["folder"]?.string, isPrivate: isPrivate,
-                                        continues: arguments["continue"]?.bool ?? false)
+            request.schedule = schedule
             guard let saved = try await engine(request).schedule else { throw KatusError("the engine did not save it") }
             let next = saved.nextRunAt?.formatted(date: .abbreviated, time: .shortened) ?? "none"
             return "Scheduled \"\(saved.name)\" (\(saved.id)): \(saved.rule.summary). Next run: \(next)."

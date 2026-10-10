@@ -64,6 +64,9 @@ struct ScheduleEditor: View {
             }
             Section("Runs") {
                 LabeledContent("Agent") { DestinationPicker(selection: $draft.destination) }
+                if draft.destination?.takesEffort == true {
+                    LabeledContent("Effort") { EffortPicker(effort: $draft.effort) }
+                }
                 LabeledContent("Folder") { FolderPicker(folder: $draft.cwd) }
                 LabeledContent("Project") { ProjectPicker(project: $draft.projectID) }
                 Picker("Each run", selection: $draft.continues) {
@@ -93,6 +96,7 @@ struct ScheduleEditor: View {
 
     private func save() {
         draft.rule = byInterval ? .every(minutes: interval) : .daily(at: slots.map(\.minutes), on: Array(weekdays))
+        if draft.destination?.takesEffort != true { draft.effort = nil }
         saving = true
         error = nil
         Task {

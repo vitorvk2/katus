@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import KatusCore
 
@@ -129,6 +130,16 @@ import Testing
         #expect(events == [
             .session("1b69"), .text("ok"), .usage(input: 24856, output: 1, costUSD: nil), .done(reply: "ok", structured: nil),
         ])
+    }
+
+    @Test func theJobsEffortReachesEachAgent() {
+        let claude = ClaudeAgent(binary: "/bin/claude", extraArguments: [])
+        let args = claude.arguments(for: AgentRequest(prompt: "oi", cwd: URL(fileURLWithPath: "/tmp"), effort: .xhigh))
+        #expect(args.firstIndex(of: "--effort").map { args[$0 + 1] } == "xhigh")
+        #expect(!claude.arguments(for: AgentRequest(prompt: "oi", cwd: URL(fileURLWithPath: "/tmp"))).contains("--effort"))
+        // Codex's models go up to xhigh.
+        #expect(ReasoningEffort.max.codex == "xhigh" && ReasoningEffort.low.codex == "low")
+        #expect(Destination.codex.takesEffort && Destination.conductor.takesEffort && !Destination.heavy.takesEffort)
     }
 
     @Test func rateLimitDetection() {

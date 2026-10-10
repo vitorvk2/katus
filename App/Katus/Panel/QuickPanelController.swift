@@ -189,6 +189,7 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
         let text = ContextItem.compose(typed, with: session.context)
         let continuing = session.jobID
         let destination = session.destination
+        let effort = session.effort
         let isPrivate = session.isPrivate
         let folder = session.folder
         session.isSending = true
@@ -197,7 +198,8 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
             defer { session.isSending = false }
             do {
                 let job = try await model.submit(text, continuing: continuing, destination: destination,
-                                                 isPrivate: isPrivate, cwd: folder)
+                                                 isPrivate: isPrivate, cwd: folder,
+                                                 setsEffort: destination?.takesEffort == true, effort: effort)
                 session.jobID = job.id
                 session.text = ""
                 session.context = []

@@ -162,8 +162,8 @@ public struct AgentRequest: Sendable {
     public var ask: QuestionAsker?
     /// Messages for the agent while it runs.
     public var inbox: AgentInbox?
-    /// Reasoning effort, for agents that take it per turn (Codex).
-    public var effort: Effort?
+    /// How hard the agent thinks: Claude and agy take it as --effort, Codex per turn.
+    public var effort: ReasoningEffort?
     /// Told about each process the agent starts, so the engine can wait for it to be gone.
     public var lifetime: AgentLifetime?
     /// Runs the agent in a container instead of on the Mac (Claude and Codex).
@@ -171,7 +171,7 @@ public struct AgentRequest: Sendable {
 
     public init(prompt: String, system: String? = nil, cwd: URL, session: String? = nil, model: String? = nil,
                 history: [ChatMessage] = [], jsonSchema: String? = nil, noTools: Bool = false, tools: KatusTools? = nil,
-                review: ToolReviewer? = nil, ask: QuestionAsker? = nil, inbox: AgentInbox? = nil, effort: Effort? = nil,
+                review: ToolReviewer? = nil, ask: QuestionAsker? = nil, inbox: AgentInbox? = nil, effort: ReasoningEffort? = nil,
                 lifetime: AgentLifetime? = nil) {
         self.prompt = prompt
         self.system = system

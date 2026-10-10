@@ -8,6 +8,8 @@ public struct Schedule: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var rule: ScheduleRule
     /// Nil lets the gatekeeper choose, as for any request.
     public var destination: Destination?
+    /// For an agent that takes one; nil leaves the agent's own.
+    public var effort: ReasoningEffort?
     public var cwd: String?
     public var projectID: String?
     public var isPrivate: Bool

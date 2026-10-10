@@ -87,7 +87,7 @@ public struct CodexAgent: Agent {
             "threadId": .string(threadID),
             "input": .array([.object(["type": .string("text"), "text": .string(request.prompt)])]),
         ]
-        if let effort = request.effort { turnParams["effort"] = .string(effort.rawValue) }
+        if let effort = request.effort { turnParams["effort"] = .string(effort.codex) }
         let turn = try await client.request("turn/start", .object(turnParams))
         let turnID = turn["turn"]?["id"]?.string
         client.activeTurn = turnID.map { (threadID, $0) }

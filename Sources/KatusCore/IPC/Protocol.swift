@@ -107,6 +107,9 @@ public struct Request: Codable, Sendable {
     public var attachments: [String]?
     public var schedule: Schedule?
     public var scheduleID: String?
+    /// With `setsEffort`, the effort the job runs with from now on (none goes back to the agents' own).
+    public var jobEffort: ReasoningEffort?
+    public var setsEffort: Bool?
     public var content: String?
     public var aboutUser: Bool?
     public var approve: Bool?

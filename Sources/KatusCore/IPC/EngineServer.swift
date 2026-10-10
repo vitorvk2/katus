@@ -493,9 +493,12 @@ public final class EngineServer: @unchecked Sendable {
         let subscription = follow ? await engine.hub.subscribe(jobID: jobID) : nil
         let job: Job
         do {
-            job = try await engine.submit(Submission(text: text, jobID: jobID, isNew: isNew, destination: request.destination,
-                                                     isPrivate: request.isPrivate ?? false, cwd: request.cwd,
-                                                     projectID: request.projectID, attachments: request.attachments))
+            var submission = Submission(text: text, jobID: jobID, isNew: isNew, destination: request.destination,
+                                        isPrivate: request.isPrivate ?? false, cwd: request.cwd,
+                                        projectID: request.projectID, attachments: request.attachments)
+            submission.setsEffort = request.setsEffort ?? false
+            submission.effort = request.jobEffort
+            job = try await engine.submit(submission)
         } catch {
             if let (token, _) = subscription { await engine.hub.unsubscribe(token) }
             throw KatusError(error.localizedDescription)

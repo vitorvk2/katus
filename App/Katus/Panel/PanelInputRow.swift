@@ -27,6 +27,9 @@ struct PanelInputRow: View {
             }
 
             DestinationPicker(selection: $session.destination)
+            if session.destination?.takesEffort == true {
+                EffortPicker(effort: $session.effort)
+            }
             PrivacyToggle(isPrivate: $session.isPrivate)
         }
     }

@@ -43,6 +43,9 @@ struct ScheduleCommand: AsyncParsableCommand {
         @Option(help: "Agent to send it to (claude, codex, agy, local, heavy, openrouter).")
         var to: String?
 
+        @Option(help: "How hard the agent thinks: low, medium, high, xhigh or max (Claude, Codex, agy).")
+        var effort: String?
+
         @Option(help: "Folder the runs work in.")
         var cwd: String?
 
@@ -74,10 +77,19 @@ struct ScheduleCommand: AsyncParsableCommand {
                 guard let agent = Destination(alias: to) else { throw ValidationError("unknown agent \(to)") }
                 destination = agent
             }
+            var level: ReasoningEffort?
+            if let effort {
+                guard let parsed = ReasoningEffort(rawValue: effort.lowercased()) else {
+                    throw ValidationError("Effort is low, medium, high, xhigh or max.")
+                }
+                level = parsed
+            }
+            var schedule = Schedule(name: name, prompt: self.request.joined(separator: " "), rule: rule,
+                                    destination: destination, cwd: cwd.map { URL(fileURLWithPath: $0).standardizedFileURL.path },
+                                    isPrivate: isPrivate, continues: continues)
+            schedule.effort = level
             var request = Request(op: .saveSchedule)
-            request.schedule = Schedule(name: name, prompt: self.request.joined(separator: " "), rule: rule,
-                                        destination: destination, cwd: cwd.map { URL(fileURLWithPath: $0).standardizedFileURL.path },
-                                        isPrivate: isPrivate, continues: continues)
+            request.schedule = schedule
             guard let saved = try await EngineClient().call(request).schedule else { return }
             let next = saved.nextRunAt?.formatted(date: .abbreviated, time: .shortened) ?? "none"
             print("Scheduled \(saved.name) (\(saved.id)): \(saved.rule.summary). Next run: \(next).")

@@ -129,6 +129,13 @@ Delete a job from its menu, the trash button in its toolbar or ⌘⌫. It waits 
 the bottom of the sidebar, where it can be restored, for 7 days; then the engine removes it for good
 with its folder (a worktree's branch is kept). `katus delete <job>` and `katus restore <job>` do the same.
 
+### Effort
+
+Picking Claude, the conductor, Codex or agy in a composer (or in a schedule) shows an effort menu:
+the agent's default, low, medium, high, extra high or max. The job keeps it for its next messages
+until it is changed. Claude Code and agy take it as `--effort`, Codex per turn (max is xhigh there).
+From the command line: `katus --agent claude --effort high "…"`, and `--effort` on `katus schedule add`.
+
 ### Scheduling
 
 A schedule is a request Katus sends on its own at set times: at times of day (every day, or on the
