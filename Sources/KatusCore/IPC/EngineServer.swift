@@ -86,7 +86,12 @@ public final class EngineServer: @unchecked Sendable {
 
         case .jobs:
             var r = Response(kind: .ok)
-            r.jobs = try store.jobs(limit: request.limit ?? 30)
+            var jobs = try store.jobs(limit: request.limit ?? 30)
+            // An agent asking from inside a job only sees jobs on its own side of the isolation.
+            if let caller = try isolationOf(request.jobID) {
+                jobs = jobs.filter { engine.memory.isolates($0) == caller }
+            }
+            r.jobs = jobs
             try await connection.write(r)
 
         case .job:
@@ -122,11 +127,13 @@ public final class EngineServer: @unchecked Sendable {
         case .memorySearch:
             guard let query = request.query, !query.isEmpty else { throw KatusError("memorySearch needs a query") }
             var r = Response(kind: .ok)
-            r.hits = await engine.memory.search(query, scope: request.scope ?? .all, limit: request.limit ?? 8)
+            r.hits = try isolationOf(request.jobID) == true
+                ? [] : await engine.memory.search(query, scope: request.scope ?? .all, limit: request.limit ?? 8)
             try await connection.write(r)
 
         case .memoryRead:
             guard let path = request.path else { throw KatusError("memoryRead needs a path") }
+            if try isolationOf(request.jobID) == true { throw KatusError(Self.isolatedRefusal) }
             var r = Response(kind: .ok)
             r.text = try await engine.memory.read(path)
             try await connection.write(r)
@@ -135,6 +142,7 @@ public final class EngineServer: @unchecked Sendable {
             guard let title = request.title, let content = request.content else {
                 throw KatusError("memoryWrite needs a title and content")
             }
+            if try isolationOf(request.jobID) == true { throw KatusError(Self.isolatedRefusal) }
             var r = Response(kind: .ok)
             r.text = try await engine.memory.write(title: title, content: content, aboutUser: request.aboutUser ?? false,
                                                    jobID: request.jobID)
@@ -465,6 +473,16 @@ public final class EngineServer: @unchecked Sendable {
                 try await connection.write(r)
             }
         }
+    }
+
+    static let isolatedRefusal = "Long-term memory is off for jobs in isolated folders: nothing to read or save from here."
+
+    /// Whether the job an agent runs in is isolated from memory; nil when the request is not from a job.
+    /// A job that cannot be found counts as isolated: refusing is the safe side.
+    private func isolationOf(_ jobID: String?) throws -> Bool? {
+        guard let jobID, !jobID.isEmpty else { return nil }
+        guard let job = try engine.store.job(jobID) else { return true }
+        return engine.memory.isolates(job)
     }
 
     private func resolve(_ prefix: String?) throws -> String {

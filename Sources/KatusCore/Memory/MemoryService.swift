@@ -9,6 +9,7 @@ public actor MemoryService {
     public nonisolated let files: VaultFiles
     private let vault: Config.Vault
     private let proposeEnabled: Bool
+    private let isolation: Config.Memory
     private let store: Store
     private let index: MemoryIndex
     private let client: OpenAIClient
@@ -29,6 +30,7 @@ public actor MemoryService {
                 embeddingModel: String, writerModel: String) throws {
         self.vault = config.vault
         self.proposeEnabled = config.proposeMemories
+        self.isolation = config
         self.files = VaultFiles(vaults: [config.vault])
         self.store = store
         self.index = try MemoryIndex(path: indexPath)
@@ -122,8 +124,13 @@ public actor MemoryService {
         })
     }
 
+    /// True for a job in an isolated folder: memory is off for it, and it stays out of memory.
+    public nonisolated func isolates(_ job: Job?) -> Bool {
+        isolation.isolates(job?.cwd)
+    }
+
     private func indexJobs() {
-        let jobs = (try? store.jobsWithCapsule()) ?? []
+        let jobs = ((try? store.jobsWithCapsule()) ?? []).filter { !isolates($0) }
         reconcile(source: Self.jobSource, items: jobs.compactMap { job in
             job.capsule.map { (job.id, job.title, job.updatedAt, [NoteChunk(heading: "", text: $0)]) }
         })
@@ -241,7 +248,7 @@ public actor MemoryService {
             return "# \(entry.title)\n\n\(entry.content)"
         }
         if reference.hasPrefix("job/") {
-            guard let job = try store.job(String(reference.dropFirst("job/".count))), !job.isPrivate else {
+            guard let job = try store.job(String(reference.dropFirst("job/".count))), !job.isPrivate, !isolates(job) else {
                 throw KatusError("\(reference) not found")
             }
             return "# \(job.title)\n\n\(job.capsule ?? "No capsule yet.")"
@@ -350,7 +357,7 @@ public actor MemoryService {
     /// Returns how many were queued.
     @discardableResult
     public func proposeMemories(after job: Job, events: [Event]) async -> Int {
-        guard proposeEnabled, localModels, !job.isPrivate, job.status == .done else { return 0 }
+        guard proposeEnabled, localModels, !job.isPrivate, !isolates(job), job.status == .done else { return 0 }
         let request = events.last { $0.kind == .input }?.text ?? ""
         let reply = events.last { $0.kind == .reply }?.text ?? ""
         let turn = """

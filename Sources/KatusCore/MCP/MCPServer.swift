@@ -221,6 +221,7 @@ public final class MCPServer: @unchecked Sendable {
             request.query = query
             request.scope = arguments["scope"]?.string.flatMap(MemoryScope.init(rawValue:))
             request.limit = arguments["limit"]?.int
+            request.jobID = jobID
             let hits = try await engine(request).hits ?? []
             guard !hits.isEmpty else { return "Nothing found for \"\(query)\"." }
             return hits.map { hit in
@@ -232,6 +233,7 @@ public final class MCPServer: @unchecked Sendable {
             guard let reference = arguments["reference"]?.string else { throw KatusError("reference is required") }
             var request = Request(op: .memoryRead)
             request.path = reference
+            request.jobID = jobID
             return try await engine(request).text ?? ""
 
         case "memory_write":
@@ -263,6 +265,7 @@ public final class MCPServer: @unchecked Sendable {
         case "recent_jobs":
             var request = Request(op: .jobs)
             request.limit = 40
+            request.jobID = jobID
             var jobs = try await engine(request).jobs ?? []
             if let query = arguments["query"]?.string, !query.isEmpty {
                 jobs = jobs.filter { $0.title.localizedStandardContains(query) }

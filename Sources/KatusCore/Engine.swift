@@ -336,9 +336,20 @@ public actor Engine {
     schedule_list and schedule_delete manage what is set up.
     """
 
+    static let isolatedMemoryInstructions = """
+    This job runs in an isolated folder (work). Long-term memory is off here, both ways: memory_search, memory_read \
+    and memory_write return nothing or refuse, recent_jobs only lists jobs from isolated folders, and nothing from \
+    this job is remembered. Do not look for facts about the user elsewhere. job_context returns this job's summary. \
+    schedule_create, schedule_list and schedule_delete work as usual.
+    """
+
     /// The executable that serves the memory tools (`katus mcp`).
     private nonisolated var katusBinary: String? {
         Bundle.main.executableURL?.resolvingSymlinksInPath().path
+    }
+
+    private nonisolated func memoryInstructions(for job: Job) -> String {
+        memory.isolates(job) ? Self.isolatedMemoryInstructions : Self.memoryInstructions
     }
 
     // MARK: Public API
@@ -639,13 +650,13 @@ public actor Engine {
         if destination == .claude || destination == .codex, let binary = katusBinary {
             if !sandboxed {
                 tools = KatusTools(binary: binary, jobID: jobID, run: spec.id, orchestrator: spec.role == .conductor)
-                system += "\n\n" + Self.memoryInstructions
+                system += "\n\n" + memoryInstructions(for: job)
             } else if agentSettings.bridge, bridge.port > 0 {
                 let token = bridge.register(job: jobID, run: spec.id, orchestrator: spec.role == .conductor)
                 bridgeToken = token
                 tools = KatusTools(binary: binary, jobID: jobID, run: spec.id, orchestrator: spec.role == .conductor,
                                    bridge: .init(endpoint: "host.docker.internal:\(bridge.port)", token: token))
-                system += "\n\n" + Self.memoryInstructions
+                system += "\n\n" + memoryInstructions(for: job)
             }
         }
         defer { if let bridgeToken { bridge.withdraw(bridgeToken) } }

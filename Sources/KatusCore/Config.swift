@@ -55,6 +55,26 @@ public struct Config: Codable, Sendable {
         public var vault: Vault
         /// Let the local model propose memories after each job (they wait for review).
         public var proposeMemories: Bool
+        /// Folders whose jobs are walled off from long-term memory, both ways: their agents cannot
+        /// search, read or write it, and nothing from them (capsules, proposals) enters it. Meant for
+        /// work folders when the vault is personal.
+        public var isolatedFolders: [String]
+
+        /// True when `path` is one of the isolated folders or inside one, symlinks resolved on both sides.
+        public func isolates(_ path: String?) -> Bool {
+            guard let path, !path.isEmpty, !isolatedFolders.isEmpty else { return false }
+            let candidates = Self.forms(of: path)
+            return isolatedFolders.contains { folder in
+                Self.forms(of: folder).contains { root in
+                    candidates.contains { $0 == root || $0.hasPrefix(root.hasSuffix("/") ? root : root + "/") }
+                }
+            }
+        }
+
+        private static func forms(of path: String) -> Set<String> {
+            let url = URL(fileURLWithPath: Paths.expand(path)).standardizedFileURL
+            return [url.path, url.resolvingSymlinksInPath().path]
+        }
     }
 
     /// Daily copies of the database, made by a LaunchAgent that `katus install` sets up.
@@ -114,7 +134,8 @@ public struct Config: Codable, Sendable {
         memory: Memory(
             vault: Vault(name: "Notes", path: "~/Library/Mobile Documents/com~apple~CloudDocs/Obsidian/Notes",
                          writable: ["memoria"], exclude: [".obsidian", ".trash", ".claude", "assets", "arquivo"]),
-            proposeMemories: true
+            proposeMemories: true,
+            isolatedFolders: []
         ),
         maxConcurrentAgents: 3,
         worktrees: "~/.katus/worktrees",

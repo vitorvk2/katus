@@ -51,6 +51,24 @@ import Testing
         #expect(!files.canWrite(vault, relative: "pessoal/diario/hoje.md"))
     }
 
+    @Test func isolatedFoldersCoverTheirInsideAndSymlinks() throws {
+        let base = FileManager.default.temporaryDirectory.appending(path: "katus-iso-\(UUID().uuidString)")
+        let work = base.appending(path: "work/acme/api")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: base.appending(path: "home"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: base.appending(path: "home/notes"), withDestinationURL: base.appending(path: "work/acme"))
+        defer { try? FileManager.default.removeItem(at: base) }
+        let vault = Config.Vault(name: "Notes", path: base.appending(path: "vault").path, writable: ["memoria"], exclude: [])
+        let memory = Config.Memory(vault: vault, proposeMemories: true, isolatedFolders: [base.appending(path: "work").path])
+        #expect(memory.isolates(base.appending(path: "work").path))
+        #expect(memory.isolates(work.path))
+        #expect(memory.isolates(base.appending(path: "home/notes").path))
+        #expect(!memory.isolates(base.appending(path: "workshop").path))
+        #expect(!memory.isolates(base.appending(path: "home").path))
+        #expect(!memory.isolates(nil))
+        #expect(!Config.Memory(vault: vault, proposeMemories: true, isolatedFolders: []).isolates(work.path))
+    }
+
     @Test func titlesAndTextFollowVaultRules() {
         #expect(VaultFiles.fileName("Stack: Swift/Go #dev") == "Stack Swift Go dev")
         #expect(VaultFiles.plain("Rápido — e direto") == "Rápido, e direto")

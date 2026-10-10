@@ -207,6 +207,10 @@ hands to Claude and Codex on every run (`katus mcp`; agy still gets the job caps
 - **Proposals**: after a job the local model may suggest something worth remembering. Nothing is
   saved until you keep it (app Memory tab, or `katus memory review`). Near-duplicates of what is
   already known are dropped.
+- **Isolated folders** (`memory.isolatedFolders`): jobs whose folder is inside one of these are walled
+  off from memory both ways. Their agents get no search, read or write (the tools refuse), `recent_jobs`
+  only lists other isolated jobs, and their capsules and proposals never enter memory. Use it for work
+  folders when the vault is personal.
 
 Search is hybrid: SQLite FTS5 plus EmbeddingGemma 300M embeddings on oMLX, merged by reciprocal
 rank fusion. The index (`memory.sqlite`) is a cache and can be deleted at any time.
@@ -279,6 +283,7 @@ Only the keys you change need to stay in the file; it is merged over the default
 | `models.embedding` | `mlx-community--embeddinggemma-300m-8bit` | memory search |
 | `memory.vault` | Notes in iCloud, writable `memoria/` | your Obsidian vault |
 | `memory.proposeMemories` | true | let the local model suggest memories |
+| `memory.isolatedFolders` | (none) | folders whose jobs never touch memory, e.g. work |
 | `routing.minConfidence` | 0.55 | below this the conductor decides |
 | `claude.arguments` | (none) | extra CLI flags; permission flags are ignored |
 | `codex.arguments` | (none) | `-s`, `-a` and `-c key=value` override the guard's defaults |
