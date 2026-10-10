@@ -40,6 +40,8 @@ public enum GuardSource: String, Codable, Sendable {
     case rule
     /// The folder's trust level.
     case folder
+    /// The project's Claude Code settings (`.claude/settings.json`), which allow or ask about it.
+    case settings
     /// The on-device model, reading the folder's rules and the user's request.
     case classifier
     /// No model was available, so the guard asked.
@@ -61,12 +63,16 @@ public struct GuardContext: Sendable {
     /// Where the agent runs (the worktree, or the folder itself). Writes inside it are routine.
     public var workdir: String
     public var policy: FolderPolicy
+    /// What Claude Code's settings for the folder already allow, ask about or deny.
+    public var permissions: ClaudePermissions
 
-    public init(request: String, folder: String?, workdir: String, policy: FolderPolicy) {
+    public init(request: String, folder: String?, workdir: String, policy: FolderPolicy,
+                permissions: ClaudePermissions = ClaudePermissions()) {
         self.request = request
         self.folder = folder
         self.workdir = workdir
         self.policy = policy
+        self.permissions = permissions
     }
 }
 
@@ -85,14 +91,22 @@ public struct Guard: Sendable {
         if context.policy.level == .free {
             return GuardVerdict(decision: .allow, reason: "This folder lets agents work freely.", source: .folder)
         }
+        // What the user's Claude settings deny or ask about is asked, even reading (`Read(~/.ssh/**)`).
+        if let rule = context.permissions.asking(call, workdir: context.workdir) {
+            return GuardVerdict(decision: .ask, reason: "Claude's settings ask before this (\(rule.text)).", source: .settings)
+        }
         if InstantRules.isReadOnly(call) || InstantRules.isEditInside(call, workdir: context.workdir) {
             return GuardVerdict(decision: .allow, reason: "Reading, or editing inside the job's folder.", source: .rule)
         }
-        if let reason = InstantRules.alwaysAsk(call, workdir: context.workdir) {
-            return GuardVerdict(decision: .ask, reason: reason, source: .rule)
-        }
         if context.policy.level == .careful {
             return GuardVerdict(decision: .ask, reason: "This folder asks before anything beyond reading and editing.", source: .folder)
+        }
+        // What the user already approved for this project is not asked again, even what Katus would ask about.
+        if context.permissions.allows(call, workdir: context.workdir) {
+            return GuardVerdict(decision: .allow, reason: "Claude's settings for this project allow it.", source: .settings)
+        }
+        if let reason = InstantRules.alwaysAsk(call, workdir: context.workdir) {
+            return GuardVerdict(decision: .ask, reason: reason, source: .rule)
         }
         // Folder rules can be about any command, so with rules in place commands go to the model.
         if context.policy.notes.isEmpty, InstantRules.isRoutineCommand(call, workdir: context.workdir) {

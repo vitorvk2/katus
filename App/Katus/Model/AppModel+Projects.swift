@@ -40,6 +40,27 @@ extension AppModel {
         if let job = try await call(request).job { upsert(job) }
     }
 
+    func rename(job jobID: String, to title: String) async throws {
+        var request = Request(op: .renameJob)
+        request.jobID = jobID
+        request.title = title
+        if let job = try await call(request).job { upsert(job) }
+    }
+
+    /// Where the job's agents work from now on; nil gives it a folder of its own.
+    func setFolder(job jobID: String, to path: String?) {
+        Task {
+            var request = Request(op: .setJobFolder)
+            request.jobID = jobID
+            request.path = path
+            do {
+                if let job = try await call(request).job { upsert(job) }
+            } catch {
+                actionError = "Could not change the folder: \(error.localizedDescription)"
+            }
+        }
+    }
+
     /// Moves without waiting, reporting a failure as an alert.
     func moveLater(job jobID: String, to projectID: String?) {
         Task {

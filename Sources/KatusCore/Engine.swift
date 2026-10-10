@@ -1049,7 +1049,9 @@ public actor Engine {
         let request = (try? store.lastEvent(of: job.id, kind: .input))??.text ?? ""
         let workdir = (try? workingDirectory(job))?.path ?? job.cwd ?? Paths.jobFolder(job.id).path
         let policy = FolderPolicy.resolve((try? store.folderRules()) ?? [], folder: job.cwd)
-        return GuardContext(request: request, folder: job.worktree != nil ? job.cwd : nil, workdir: workdir, policy: policy)
+        // The user's own folder, not the worktree: `settings.local.json` is rarely committed.
+        return GuardContext(request: request, folder: job.worktree != nil ? job.cwd : nil, workdir: workdir, policy: policy,
+                            permissions: ClaudePermissions.load(folder: job.cwd ?? workdir))
     }
 
     private func recordGuard(_ call: ToolCall, _ verdict: GuardVerdict, jobID: String, destination: Destination, run: String?) async {
@@ -1066,9 +1068,38 @@ public actor Engine {
     /// What the guard would decide for a shell command run in a folder, as if the user had asked for `request`.
     public func check(command: String, in folder: String, request: String) async -> GuardVerdict {
         let policy = FolderPolicy.resolve((try? store.folderRules()) ?? [], folder: folder)
-        let context = GuardContext(request: request, folder: folder, workdir: FolderPolicy.normalize(folder), policy: policy)
+        let context = GuardContext(request: request, folder: folder, workdir: FolderPolicy.normalize(folder), policy: policy,
+                                   permissions: ClaudePermissions.load(folder: FolderPolicy.normalize(folder)))
         let call = ToolCall(tool: "shell", detail: command, input: .object(["command": .string(command)]))
         return await toolGuard.review(call, context: context, preferred: agentSettings.activeGatekeeper, gemmaAllowed: localModelsOn)
+    }
+
+    // MARK: Renaming and folders
+
+    public func rename(job jobID: String, to title: String) throws -> Job? {
+        update(jobID) { $0.title = title }
+        return try store.job(jobID)
+    }
+
+    /// Where the job's agents work from now on. Their sessions belong to the old folder (Claude keeps
+    /// them per folder), so they are dropped: the next turn starts fresh from the job's capsule.
+    public func setFolder(job jobID: String, to path: String?) throws -> Job? {
+        guard runs[jobID] == nil else { throw KatusError("The job is running. Wait for it to finish, or stop it first.") }
+        guard let job = try store.job(jobID) else { throw KatusError("job \(jobID) not found") }
+        guard job.worktree == nil else {
+            throw KatusError("This job has a worktree of \(job.cwd ?? "its folder"). Merge or discard its changes first.")
+        }
+        let folder = path.map { FolderPolicy.normalize($0) }
+        if let folder {
+            var isFolder: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: folder, isDirectory: &isFolder), isFolder.boolValue else {
+                throw KatusError("No folder at \(folder).")
+            }
+        }
+        guard folder != job.cwd else { return job }
+        update(jobID) { $0.cwd = folder }
+        try store.deleteSessions(jobID: jobID)
+        return try store.job(jobID)
     }
 
     // MARK: Compaction

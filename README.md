@@ -84,7 +84,11 @@ call that changes something goes through the **guard**:
    changes outside the folder always go to you. Commands that run other commands (`env`, `xargs`,
    `bash -c`, `git submodule foreach`, `find -exec`) are judged by what they run, a `cd` counts
    for the paths after it, and a path the guard cannot know (`$HOME/...`) counts as outside.
-3. The rest is judged by the on-device model (Apple Intelligence or Gemma, as for the gatekeeper)
+3. Claude Code's own permission settings count too: what `.claude/settings.json` or
+   `settings.local.json` in the job's folder (or its repository root) allows is not asked again,
+   and what they or your global `~/.claude/settings.json` deny or ask about is asked. Global
+   rules that allow a whole tool (`Bash`, `Edit`) are left out: they would leave nothing to guard.
+4. The rest is judged by the on-device model (Apple Intelligence or Gemma, as for the gatekeeper)
    against what you asked, the project's `CLAUDE.md` and `AGENTS.md`, and the folder's rules. It can
    only let a call through or ask; refusing is always your call.
 

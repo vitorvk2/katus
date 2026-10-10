@@ -1,5 +1,6 @@
 import KatusCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct Sidebar: View {
     @Binding var selection: SidebarItem?
@@ -8,6 +9,8 @@ struct Sidebar: View {
     @State private var naming: ProjectNaming?
     @State private var name = ""
     @State private var deleting: Project?
+    /// The job whose working folder is being picked from disk.
+    @State private var choosingFolder: String?
     /// Projects the user closed; new ones start open.
     @AppStorage("collapsedProjects") private var collapsed = ""
 
@@ -16,15 +19,19 @@ struct Sidebar: View {
         /// A new project, with the job to move into it when it came from a job's menu.
         case create(moving: String?)
         case rename(Project)
+        case renameJob(Job)
 
         var title: String {
-            if case .rename = self { return "Rename Project" }
-            return "New Project"
+            switch self {
+            case .create: "New Project"
+            case .rename: "Rename Project"
+            case .renameJob: "Rename Job"
+            }
         }
 
         var action: String {
-            if case .rename = self { return "Rename" }
-            return "Create"
+            if case .create = self { return "Create" }
+            return "Rename"
         }
     }
 
@@ -99,6 +106,11 @@ struct Sidebar: View {
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) {}
         }
+        .fileImporter(isPresented: Binding(get: { choosingFolder != nil }, set: { if !$0 { choosingFolder = nil } }),
+                      allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result, let job = choosingFolder { model.setFolder(job: job, to: url.path) }
+            choosingFolder = nil
+        }
         .confirmationDialog("Delete “\(deleting?.name ?? "")”?",
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             presenting: deleting) { project in
@@ -110,6 +122,26 @@ struct Sidebar: View {
 
     @ViewBuilder
     private func jobMenu(_ job: Job) -> some View {
+        Button("Rename…", systemImage: "pencil") { startNaming(.renameJob(job), name: job.title) }
+        Menu("Working Folder") {
+            if let folder = job.cwd {
+                Text((folder as NSString).abbreviatingWithTildeInPath)
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
+                Divider()
+            }
+            let recent = model.recentFolders.filter { $0 != job.cwd }.prefix(6)
+            if !recent.isEmpty {
+                Section("Recent") {
+                    ForEach(Array(recent), id: \.self) { path in
+                        Button(URL(fileURLWithPath: path).lastPathComponent) { model.setFolder(job: job.id, to: path) }
+                    }
+                }
+            }
+            Button("Choose Folder…") { choosingFolder = job.id }
+            if job.cwd != nil {
+                Button("No Folder") { model.setFolder(job: job.id, to: nil) }
+            }
+        }
         Menu("Move to Project") {
             ForEach(model.projects) { project in
                 Button(project.name) { model.moveLater(job: job.id, to: project.id) }
@@ -125,11 +157,11 @@ struct Sidebar: View {
 
     @ViewBuilder
     private func projectMenu(_ project: Project) -> some View {
-        Button("New Job in Project", systemImage: "square.and.pencil") {
+        Button("Rename…", systemImage: "pencil") { startNaming(.rename(project), name: project.name) }
+        Button("New Job", systemImage: "square.and.pencil") {
             model.newJobProject = project.id
             selection = .newJob
         }
-        Button("Rename…", systemImage: "pencil") { startNaming(.rename(project), name: project.name) }
         Divider()
         Button("Delete Project…", systemImage: "trash", role: .destructive) { deleting = project }
     }
@@ -172,9 +204,11 @@ struct Sidebar: View {
                     if let moving { try await model.move(job: moving, to: project.id) }
                 case .rename(let project):
                     try await model.rename(project, to: trimmed)
+                case .renameJob(let job):
+                    try await model.rename(job: job.id, to: trimmed)
                 }
             } catch {
-                model.actionError = "Could not save the project: \(error.localizedDescription)"
+                model.actionError = "Could not save the name: \(error.localizedDescription)"
             }
         }
     }

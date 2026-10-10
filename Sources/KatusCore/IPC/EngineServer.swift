@@ -266,6 +266,19 @@ public final class EngineServer: @unchecked Sendable {
             try await engine.deleteProject(id)
             try await connection.write(Response(kind: .ok))
 
+        case .renameJob:
+            guard let title = request.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else {
+                throw KatusError("renameJob needs a title")
+            }
+            var r = Response(kind: .ok)
+            r.job = try await engine.rename(job: try resolve(request.jobID), to: title)
+            try await connection.write(r)
+
+        case .setJobFolder:
+            var r = Response(kind: .ok)
+            r.job = try await engine.setFolder(job: try resolve(request.jobID), to: request.path)
+            try await connection.write(r)
+
         case .compact:
             var r = Response(kind: .ok)
             r.text = try await engine.compact(try resolve(request.jobID), focus: request.text)

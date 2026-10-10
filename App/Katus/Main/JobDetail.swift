@@ -50,7 +50,8 @@ struct JobDetail: View {
         .navigationSubtitle(job.map(subtitle) ?? "")
         .toolbar {
             // The view switch sits in the middle, like other macOS view modes; actions stay on the job's
-            // side, and the inspector's toggle moves into the inspector while it is open.
+            // side. The inspector's toggle belongs to the inspector, which keeps it at the trailing edge
+            // when it is closed too, so it is not repeated here.
             ToolbarItem(placement: .principal) {
                 Picker("View", selection: Binding(get: { model.showsDesk(jobID) }, set: { model.deskJobs[jobID] = $0 })) {
                     Text("Timeline").tag(false)
@@ -68,9 +69,6 @@ struct JobDetail: View {
                 if job?.status == .running {
                     Button("Stop", systemImage: "stop.fill", action: stop)
                 }
-                if !showInspector {
-                    Button("Inspector", systemImage: "sidebar.right", action: toggleInspector)
-                }
             }
         }
         .inspector(isPresented: $showInspector) {
@@ -79,7 +77,7 @@ struct JobDetail: View {
                 .toolbar {
                     Spacer()
                     Button("Inspector", systemImage: "sidebar.right", action: toggleInspector)
-                        .help("Hide the inspector")
+                        .help(showInspector ? "Hide the inspector" : "Show the inspector")
                 }
         }
         .task(id: jobID) { await model.loadTimeline(jobID) }

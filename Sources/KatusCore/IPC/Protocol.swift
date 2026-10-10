@@ -42,6 +42,10 @@ public enum Operation: String, Codable, Sendable {
     case moveJob
     /// Folds the job's conversation into a summary; `text` says what to focus on.
     case compact
+    /// Gives the job the name in `title`.
+    case renameJob
+    /// Moves the job to the folder in `path`, or to its own folder when there is none.
+    case setJobFolder
     /// The rules in force for `path`, as the guard sees them.
     case folderPolicy
     /// What the guard would do with a command (`text`) run in `path`, without running it.
