@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import NaturalLanguage
 
 /// Keeps the job capsule: a short living summary handed to whichever agent
 /// picks the job up next, so switching agents never means rereading everything.
@@ -30,6 +31,15 @@ public struct CapsuleWriter: Sendable {
         "additionalProperties": .bool(false),
     ])
 
+    /// The language the job is in, named in English. Small models drift into English on short
+    /// requests ("oi"), so it is named for them; the reply, usually longer, tips the balance.
+    static func language(of text: String) -> String? {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        guard let code = recognizer.dominantLanguage?.rawValue else { return nil }
+        return Locale(identifier: "en").localizedString(forLanguageCode: code)
+    }
+
     /// Keeps the head and the tail of long texts, where the intent and the conclusion usually are.
     static func clip(_ text: String, _ limit: Int = 4000) -> String {
         guard text.count > limit else { return text }
@@ -50,7 +60,9 @@ public struct CapsuleWriter: Sendable {
 
         Reply from \(destination.rawValue):
         \(Self.clip(reply, limit))
-        """
+        """ + (Self.language(of: request + "\n" + reply).map {
+            "\n\nWrite the whole capsule, headings included, and the title in \($0)."
+        } ?? "")
         if onApple { return try await updateOnApple(turn) }
         let raw = try await client.complete(
             model: model,

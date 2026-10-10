@@ -39,18 +39,13 @@ struct Inspector: View {
             Section("Where it runs") {
                 if let worktree = job?.worktree {
                     Text(worktree.directory.path).font(Typeface.command).textSelection(.enabled).lineLimit(3).truncationMode(.middle)
-                    Text("A worktree of \(worktree.repoName). Your checkout at \(worktree.repo) stays as it is.")
+                    Text("A worktree of \(worktree.repoName); your checkout stays as it is.")
                         .font(.callout).foregroundStyle(.secondary)
-                    HStack {
-                        Button("Show in Finder") { showInFinder(worktree.directory.path) }
-                        Button("Open in Terminal") { openTerminal(worktree.directory.path) }
-                    }
+                        .help(worktree.repo)
+                    FolderButtons(path: worktree.directory.path)
                 } else if let cwd = job?.cwd {
                     Text(cwd).font(Typeface.command).textSelection(.enabled).lineLimit(3).truncationMode(.middle)
-                    HStack {
-                        Button("Show in Finder") { showInFinder(cwd) }
-                        Button("Open in Terminal") { openTerminal(cwd) }
-                    }
+                    FolderButtons(path: cwd)
                 } else {
                     Text("Its own folder, outside any repository.").foregroundStyle(.secondary)
                 }
@@ -122,15 +117,5 @@ struct Inspector: View {
             if let destination = event.destination, let id = event.text { latest[destination] = id }
         }
         return latest.sorted { $0.key.rawValue < $1.key.rawValue }.map { ($0.key, $0.value) }
-    }
-
-    private func showInFinder(_ path: String) {
-        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path)
-    }
-
-    private func openTerminal(_ path: String) {
-        guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
-        NSWorkspace.shared.open([URL(fileURLWithPath: path)], withApplicationAt: terminal,
-                                configuration: NSWorkspace.OpenConfiguration())
     }
 }

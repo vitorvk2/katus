@@ -12,7 +12,8 @@ struct JobDesk: View {
     static let minimumHeight: CGFloat = 240
 
     var body: some View {
-        let all = DeskTile.tiles(runs: AgentRun.latestTurn(model.timeline(job.id)), terminals: model.terminals[job.id] ?? [])
+        let terminals = (model.terminals[job.id] ?? []).filter { !model.closedTerminals.contains($0.id) }
+        let all = DeskTile.tiles(runs: AgentRun.latestTurn(model.timeline(job.id)), terminals: terminals)
         let shown = all.filter { focused == nil || $0.id == focused }
         GeometryReader { proxy in
             let columns = DeskTile.columns(for: shown.count)

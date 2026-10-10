@@ -75,7 +75,7 @@ extension AgentRun {
         var parts: [String] = []
         if role == .conductor { parts.append("conductor") }
         if let effort { parts.append(effort.rawValue) }
-        if let model { parts.append(model) }
+        if let model { parts.append(ModelName.display(model)) }
         return parts.joined(separator: " · ")
     }
 }

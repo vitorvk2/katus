@@ -7,6 +7,13 @@ struct TerminalTile: View {
     @Binding var focused: String?
     @Environment(AppModel.self) private var model
 
+    /// What runs there: the command, or the folder for a plain shell and a session taken over.
+    private var subtitle: String {
+        info.command.contains("exec zsh") || info.kind == .takeOver
+            ? (info.cwd as NSString).abbreviatingWithTildeInPath
+            : info.command
+    }
+
     var body: some View {
         let tint = info.destination?.tint ?? .secondary
         TileFrame(tint: tint, active: info.running, waiting: false) {
@@ -15,7 +22,7 @@ struct TerminalTile: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 Text(info.title).font(.callout.weight(.medium)).lineLimit(1)
-                Text(info.running ? info.command : "Exited\(info.exitCode.map { " with \($0)" } ?? "")")
+                Text(info.running ? subtitle : "Exited\(info.exitCode.map { " with \($0)" } ?? "")")
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -27,6 +34,11 @@ struct TerminalTile: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .help("Stop this terminal's command")
+            } else {
+                Button("Close", systemImage: "xmark") { model.closedTerminals.insert(info.id) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("Remove this finished terminal from the Desk")
             }
             FocusButton(id: DeskTile.terminal(info).id, focused: $focused)
         } content: {

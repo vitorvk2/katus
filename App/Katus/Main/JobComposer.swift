@@ -13,6 +13,9 @@ struct JobComposer: View {
     @State private var error: String?
     @State private var sending = false
 
+    /// One line of text and every control share this height, so a single line sits centered with them.
+    static let rowHeight: CGFloat = 26
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let message = error ?? voice.error {
@@ -24,12 +27,15 @@ struct JobComposer: View {
                           level: voice.level,
                           action: toggleVoice)
                     .disabled(isRunning)
+                    .frame(height: Self.rowHeight)
                 TextField(isRunning ? "Wait for this turn to finish" : "Continue this job", text: $text, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...8)
                     .onSubmit(send)
                     .disabled(isRunning)
+                    .frame(minHeight: Self.rowHeight)
                 DestinationPicker(selection: $destination)
+                    .frame(height: Self.rowHeight)
                 Button("Send", systemImage: "arrow.up.circle.fill", action: send)
                     .labelStyle(.iconOnly)
                     .font(.title2)
@@ -37,6 +43,7 @@ struct JobComposer: View {
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isRunning || sending)
                     .keyboardShortcut(.return, modifiers: .command)
                     .help("Send (⌘↩)")
+                    .frame(height: Self.rowHeight)
             }
             .padding(12)
             .glassEffect(.regular, in: .rect(cornerRadius: Metrics.composerCorner))

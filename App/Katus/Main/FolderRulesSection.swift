@@ -14,44 +14,84 @@ struct FolderRulesSection: View {
 
     var body: some View {
         Section {
-            Picker("Agents here", selection: $level) {
-                Text("Same as the folder above").tag(TrustLevel?.none)
-                Text("Work freely").tag(TrustLevel?.some(.free))
-                Text("Ask about what matters").tag(TrustLevel?.some(.normal))
-                Text("Ask beyond reading and editing").tag(TrustLevel?.some(.careful))
-            }
-            TextField("Rules in plain words, e.g. never push to main", text: $notes, axis: .vertical)
-                .lineLimit(2...6)
-            if let policy {
-                LabeledContent("In force", value: Self.describe(policy.level))
-                ForEach(policy.notes.filter { !$0.hasPrefix("In \(folder):") }, id: \.self) { note in
-                    Text(note).font(.callout).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Without asking, agents here do").font(.callout).foregroundStyle(.secondary)
+                Picker("Agents here", selection: $level) {
+                    Text(inheritedLabel).tag(TrustLevel?.none)
+                    Divider()
+                    ForEach(TrustLevel.allCases, id: \.self) { level in
+                        Text(Self.describe(level)).tag(TrustLevel?.some(level))
+                    }
                 }
-                if !policy.instructionFiles.isEmpty {
-                    Text("Also reads " + policy.instructionFiles.map { ($0 as NSString).lastPathComponent }.joined(separator: ", "))
-                        .font(.callout).foregroundStyle(.secondary)
-                        .help(policy.instructionFiles.joined(separator: "\n"))
+                .labelsHidden()
+                Text(Self.explain(level ?? policy?.level ?? .normal))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Rules in plain words").font(.callout).foregroundStyle(.secondary)
+                TextField("Rules", text: $notes, prompt: Text("e.g. never push to main"), axis: .vertical)
+                    .labelsHidden()
+                    .lineLimit(2...6)
+                ForEach(inheritedNotes, id: \.self) { note in
+                    Text(note).font(.caption).foregroundStyle(.secondary)
+                }
+                if let files = policy?.instructionFiles, !files.isEmpty {
+                    Label("Also reads " + files.map { ($0 as NSString).lastPathComponent }.joined(separator: ", "),
+                          systemImage: "doc.text")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help(files.joined(separator: "\n"))
                 }
             }
             if let failure {
                 Text(failure).font(.callout).foregroundStyle(.orange)
             }
-            Button("Save Rules", action: save)
-                .disabled(level == saved?.level && notes == (saved?.notes ?? ""))
+            if isChanged {
+                HStack {
+                    Spacer()
+                    Button("Save Rules", action: save).buttonStyle(.borderedProminent)
+                }
+            }
         } header: {
             Text("Rules for this folder")
         } footer: {
-            Text((folder as NSString).abbreviatingWithTildeInPath + " and everything below it.")
+            Text("For \((folder as NSString).lastPathComponent) and everything below it.")
+                .help(folder)
         }
         .task(id: folder) { await load() }
     }
 
     static func describe(_ level: TrustLevel) -> String {
         switch level {
-        case .free: "Work freely"
-        case .normal: "Ask about what matters"
-        case .careful: "Ask beyond reading and editing"
+        case .free: "Anything"
+        case .normal: "Routine work"
+        case .careful: "Read and edit only"
         }
+    }
+
+    static func explain(_ level: TrustLevel) -> String {
+        switch level {
+        case .free: "Nothing is asked here."
+        case .normal: "Asks before what is irreversible or leaves the folder."
+        case .careful: "Asks before any command beyond reading and editing."
+        }
+    }
+
+    /// The choice that keeps the folders above in charge, naming what that means right now.
+    private var inheritedLabel: String {
+        guard saved?.level == nil, let level = policy?.level else { return "As above" }
+        return "As above (\(Self.describe(level)))"
+    }
+
+    /// Notes that come from folders above this one.
+    private var inheritedNotes: [String] {
+        (policy?.notes ?? []).filter { !$0.hasPrefix("In \(FolderPolicy.normalize(folder)):") }
+    }
+
+    private var isChanged: Bool {
+        level != saved?.level || notes != (saved?.notes ?? "")
     }
 
     private func load() async {

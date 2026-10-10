@@ -39,7 +39,7 @@ struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
-        .frame(minHeight: 420)
+        .frame(height: 470)
         .onAppear { accessibility = AX.isTrusted }
     }
 

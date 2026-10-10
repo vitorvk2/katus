@@ -37,6 +37,8 @@ final class AppModel {
     private(set) var transcripts: [String: String] = [:]
     /// Jobs shown as a Desk instead of a timeline, by the user's choice.
     var deskJobs: [String: Bool] = [:]
+    /// Finished terminals the user closed; they leave the Desk.
+    var closedTerminals: Set<String> = []
     /// Called for each new permission request, so it can be announced outside the app.
     var onApproval: ((Approval) -> Void)?
     /// Called when a request is answered or expires, so its announcement can be withdrawn.
@@ -388,11 +390,16 @@ final class AppModel {
 
     /// Transcripts of runs that finished before the app saw them, from their stored events.
     /// Runs already streaming keep their live text, which the stored events do not have.
+    /// Events from before runs were tagged belong to the run that was open when they happened.
     private func rebuildTranscripts(_ events: [Event]) {
         var rebuilt: [String: String] = [:]
+        var open: String?
         for event in events {
-            guard let run = event.data?["run"]?.string, transcripts[run] == nil else { continue }
-            if event.kind == .run, event.data?["role"]?.string == RunRole.delegate.rawValue { delegatedRuns.insert(run) }
+            if event.kind == .run, let run = event.data?["run"]?.string {
+                if event.data?["state"]?.string == "started" { open = run } else if open == run { open = nil }
+                if event.data?["role"]?.string == RunRole.delegate.rawValue { delegatedRuns.insert(run) }
+            }
+            guard let run = event.data?["run"]?.string ?? open, transcripts[run] == nil else { continue }
             if let line = RunTranscript.line(for: event, streamed: false) { rebuilt[run, default: ""] += line }
         }
         transcripts.merge(rebuilt) { current, _ in current }

@@ -12,31 +12,31 @@ struct RoutingLog: View {
                 Text(decision.ts, format: .dateTime.day().month().hour().minute())
                     .foregroundStyle(.secondary)
             }
-            .width(min: 90, ideal: 110)
+            .width(min: 90, ideal: 105)
 
             TableColumn("Request") { decision in
                 Text(decision.input.replacing("\n", with: " "))
                     .lineLimit(1)
                     .help(decision.input)
             }
-            .width(min: 200, ideal: 420)
+            .width(min: 180)
 
             TableColumn("Agent") { decision in
                 DestinationMark(destination: decision.destination)
             }
-            .width(min: 100, ideal: 120)
+            .width(min: 100, ideal: 110)
 
             TableColumn("Decided by") { decision in
                 Text(stageName(decision.stage)).foregroundStyle(.secondary)
             }
-            .width(min: 90, ideal: 110)
+            .width(min: 80, ideal: 90)
 
             TableColumn("Confidence") { decision in
                 Text(decision.confidence.map { "\(Int(($0 * 100).rounded()))%" } ?? "")
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
-            .width(min: 70, ideal: 80)
+            .width(min: 60, ideal: 70)
 
             TableColumn("Correction") { decision in
                 Menu {
@@ -54,7 +54,7 @@ struct RoutingLog: View {
                 .fixedSize()
                 .tint(.secondary)
             }
-            .width(min: 120, ideal: 150)
+            .width(min: 110, ideal: 130)
         }
         .contextMenu(forSelectionType: Decision.ID.self) { _ in } primaryAction: { ids in
             guard let id = ids.first, let decision = model.decisions.first(where: { $0.id == id }) else { return }

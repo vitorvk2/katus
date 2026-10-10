@@ -31,6 +31,8 @@ struct AgentTile: View {
             TranscriptTerminal(transcript: model.transcripts[run.id] ?? "")
                 .padding(.leading, 8)
                 .padding(.vertical, 4)
+                .frame(minHeight: 90)
+                .layoutPriority(1)
             if !approvals.isEmpty || !questions.isEmpty {
                 ScrollView {
                     VStack(spacing: 8) {

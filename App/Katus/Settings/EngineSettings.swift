@@ -28,7 +28,7 @@ struct EngineSettings: View {
             }
         }
         .formStyle(.grouped)
-        .frame(minHeight: 320)
+        .frame(height: 340)
     }
 
     private func openConfig() {

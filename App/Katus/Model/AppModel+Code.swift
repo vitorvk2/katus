@@ -114,7 +114,8 @@ extension AppModel {
         Task {
             var request = Request(op: .openTerminal)
             request.jobID = jobID
-            request.text = "exec zsh -l"
+            // No end-of-line mark: the shell starts before the tile sets its width, and zsh's mark would linger.
+            request.text = "PROMPT_EOL_MARK='' exec zsh -l"
             request.title = "Shell"
             do {
                 _ = try await call(request)

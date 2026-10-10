@@ -22,7 +22,7 @@ struct AgentsSettings: View {
             } header: {
                 Text("Cloud agents")
             } footer: {
-                Text("When an agent is off, the gatekeeper does not offer it, and requests that name it go to the closest one that is on. Local models always stay available.")
+                Text("When an agent is off, the gatekeeper does not offer it, and requests that name it go to the closest one that is on.")
             }
 
             Section {
@@ -38,14 +38,14 @@ struct AgentsSettings: View {
                 Text("Code")
             } footer: {
                 Text(agents.worktrees
-                     ? "Commands outside what an agent may do on its own wait for your answer, here or in a notification."
-                     : "Agents change files in your checkout directly.")
+                     ? "Agents never stop for permission on routine work. The guard asks you before anything irreversible or outside the folder; each folder's rules are in the job's inspector."
+                     : "Agents change files in your checkout directly. The guard still asks before anything irreversible or outside the folder.")
             }
 
             OpenRouterKeySection()
         }
         .formStyle(.grouped)
-        .frame(minHeight: 960)
+        .frame(height: 720)
         .onAppear(perform: load)
         .onChange(of: model.settings) { load() }
         .onChange(of: agents) { _, updated in save(updated) }

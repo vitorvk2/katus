@@ -2,27 +2,27 @@ import Foundation
 import KatusCore
 
 extension Event {
-    /// "Routed by the gatekeeper in 0.9 s, 95% sure"
+    /// "Apple Intelligence, 0.9 s, 95% sure": who routed it, then how fast and how sure.
     var decisionCaption: String {
         let model = data?["model"]?.string.flatMap(OnDeviceModel.init(rawValue:))
         let stage = switch data?["stage"]?.string.flatMap(Stage.init(rawValue:)) {
-        case .rule: "Routed by rule"
-        case .gatekeeper: model.map { "Routed by \($0.displayName)" } ?? "Routed by the gatekeeper"
-        case .conductor: "Routed by the conductor"
-        case .fallback: "Fallback route"
+        case .rule: "Rule"
+        case .gatekeeper: model?.displayName ?? "Gatekeeper"
+        case .conductor: "Conductor"
+        case .fallback: "Fallback"
         case nil: "Routed"
         }
-        var caption = stage
+        var parts = [stage]
         if let ms = data?["latencyMs"]?.int, ms > 0 {
             let units: Set<Duration.UnitsFormatStyle.Unit> = ms < 1000 ? [.milliseconds] : [.seconds]
             let style = Duration.UnitsFormatStyle(allowedUnits: units, width: .narrow,
                                                   fractionalPart: .show(length: ms < 1000 ? 0 : 1))
-            caption += " in " + Duration.milliseconds(ms).formatted(style)
+            parts.append(Duration.milliseconds(ms).formatted(style))
         }
         if let confidence = data?["confidence"]?.double {
-            caption += ", \(confidence.formatted(.percent.precision(.fractionLength(0)))) sure"
+            parts.append("\(confidence.formatted(.percent.precision(.fractionLength(0)))) sure")
         }
-        return caption
+        return parts.joined(separator: ", ")
     }
 
     var decisionID: Int64? { data?["decisionID"]?.int.map(Int64.init) }

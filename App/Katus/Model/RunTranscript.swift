@@ -23,7 +23,8 @@ enum RunTranscript {
         case .run:
             switch event.data?["state"]?.string {
             case "started":
-                let task = event.data?["title"]?.string ?? event.data?["role"]?.string ?? ""
+                let role = event.data?["role"]?.string.flatMap(RunRole.init(rawValue:))
+                let task = event.data?["title"]?.string ?? (role == .conductor ? "leading the job" : "")
                 return "\(bold)▸ \(event.destination?.displayName ?? "Agent")\(reset)\(dim) \(task)\(reset)\r\n\r\n"
             case "done": return "\r\n\(green)✓ done\(reset)\r\n"
             case "failed": return "\r\n\(red)✗ failed\(reset)\r\n"

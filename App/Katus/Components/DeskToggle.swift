@@ -8,8 +8,8 @@ struct DeskToggle: View {
     var body: some View {
         let on = destination == .conductor
         Button(action: toggle) {
-            Label("Desk", systemImage: "rectangle.3.group")
-                .foregroundStyle(on ? AnyShapeStyle(Destination.conductor.tint) : AnyShapeStyle(.secondary))
+            Label("Desk", systemImage: on ? "rectangle.3.group.fill" : "rectangle.3.group")
+                .foregroundStyle(on ? AnyShapeStyle(Destination.conductor.tint) : AnyShapeStyle(.primary))
         }
         .buttonStyle(.borderless)
         .help(on ? "Claude leads this job and splits it across agents, shown as a grid"
