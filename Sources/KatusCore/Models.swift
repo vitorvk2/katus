@@ -99,6 +99,8 @@ public enum EventKind: String, Codable, Sendable {
     case question
     /// A message the user sent to an agent while it was working.
     case steer
+    /// A terminal opened or exited (stored), or its output (live only; data: terminal, output in base64, seq).
+    case terminal
     /// The on-device model let a tool call through (data: tool, decision, source, reason), kept so the user can check it.
     case guarded
 }

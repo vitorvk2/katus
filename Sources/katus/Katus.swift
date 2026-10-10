@@ -195,6 +195,8 @@ struct Show: AsyncParsableCommand {
                 print("\(time)   · guard \(event.data?["decision"]?.string ?? ""): \(clip(event.text ?? ""))")
             case .steer:
                 print("\(time)   > \(clip(event.text ?? ""))")
+            case .terminal:
+                if let state = event.data?["state"]?.string { print("\(time)   · terminal \(state): \(event.text ?? "")") }
             case .usage, .session, .text, .status, .capsule, .run:
                 continue
             }

@@ -5,14 +5,23 @@ public struct KatusTools: Sendable, Equatable {
     /// The katus executable (`katus mcp` serves the tools).
     public var binary: String
     public var jobID: String
+    /// The run these tools serve; delegations made through them hang from it.
+    public var run: String?
+    /// Adds the tools to delegate work and open terminals (the conductor's).
+    public var orchestrator: Bool
 
-    public init(binary: String, jobID: String) {
+    public init(binary: String, jobID: String, run: String? = nil, orchestrator: Bool = false) {
         self.binary = binary
         self.jobID = jobID
+        self.run = run
+        self.orchestrator = orchestrator
     }
 
     var environment: [String: String] {
-        ["KATUS_JOB_ID": jobID]
+        var env = ["KATUS_JOB_ID": jobID]
+        if let run { env["KATUS_RUN_ID"] = run }
+        if orchestrator { env["KATUS_ORCHESTRATOR"] = "1" }
+        return env
     }
 
     /// MCP config in the format Claude Code reads from `--mcp-config`.
@@ -81,10 +90,12 @@ public struct AgentRequest: Sendable {
     public var ask: QuestionAsker?
     /// Messages for the agent while it runs.
     public var inbox: AgentInbox?
+    /// Reasoning effort, for agents that take it per turn (Codex).
+    public var effort: Effort?
 
     public init(prompt: String, system: String? = nil, cwd: URL, session: String? = nil, model: String? = nil,
                 history: [ChatMessage] = [], jsonSchema: String? = nil, noTools: Bool = false, tools: KatusTools? = nil,
-                review: ToolReviewer? = nil, ask: QuestionAsker? = nil, inbox: AgentInbox? = nil) {
+                review: ToolReviewer? = nil, ask: QuestionAsker? = nil, inbox: AgentInbox? = nil, effort: Effort? = nil) {
         self.prompt = prompt
         self.system = system
         self.cwd = cwd
@@ -97,6 +108,7 @@ public struct AgentRequest: Sendable {
         self.review = review
         self.ask = ask
         self.inbox = inbox
+        self.effort = effort
     }
 }
 

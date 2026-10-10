@@ -45,6 +45,8 @@ public struct UserQuestion: Codable, Sendable, Equatable, Identifiable, Awaitabl
     public var destination: Destination
     public var items: [QuestionItem]
     public var createdAt: Date
+    /// The run that asked, when several agents work on the job.
+    public var run: String?
 
     public init(jobID: String, destination: Destination, items: [QuestionItem]) {
         self.id = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
@@ -65,6 +67,7 @@ public struct UserQuestion: Codable, Sendable, Equatable, Identifiable, Awaitabl
         self.destination = destination
         self.items = items
         self.createdAt = event.ts
+        self.run = event.data?["run"]?.string
     }
 }
 

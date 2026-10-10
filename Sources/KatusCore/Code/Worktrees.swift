@@ -42,6 +42,30 @@ public struct Worktrees: Sendable {
         return worktree
     }
 
+    /// A worktree for one delegated agent, branched from the job's worktree at its last commit,
+    /// so agents working in parallel never edit the same files under each other.
+    public func prepareChild(of parent: Worktree, runID: String, title: String) async throws -> Worktree {
+        let parentFolder = URL(fileURLWithPath: parent.path)
+        let commit = try await Git.line(["rev-parse", "HEAD"], in: parentFolder)
+        let path = URL(fileURLWithPath: parent.path + "-" + runID, isDirectory: true)
+        let branch = Self.branchName(title: title, jobID: runID)
+        try await Git.run(["worktree", "add", "-b", branch, path.path, commit], in: parentFolder)
+        return Worktree(repo: parent.repo, path: path.path, branch: branch, base: parent.branch, baseCommit: commit,
+                        subpath: parent.subpath)
+    }
+
+    /// Removes a delegated agent's worktree. Its branch goes too once merged into the job's branch;
+    /// work nobody merged is kept on its branch.
+    public func removeChild(_ child: Worktree) async {
+        let repo = URL(fileURLWithPath: child.repo)
+        if FileManager.default.fileExists(atPath: child.path) {
+            _ = try? await Git.run(["worktree", "remove", "--force", child.path], in: repo)
+        }
+        _ = try? await Git.run(["worktree", "prune"], in: repo)
+        let ahead = try? await Git.line(["rev-list", "--count", "\(child.base ?? child.baseCommit)..\(child.branch)"], in: repo)
+        if ahead == "0" { _ = try? await Git.run(["branch", "-D", child.branch], in: repo) }
+    }
+
     /// True when the agents left nothing behind: no edits and no commits.
     public func isUntouched(_ worktree: Worktree) async -> Bool {
         let folder = URL(fileURLWithPath: worktree.path)

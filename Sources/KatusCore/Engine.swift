@@ -85,8 +85,15 @@ public actor Engine {
     /// Jobs where the user chose "allow all": the guard lets everything through.
     private var trustedJobs: Set<String> = []
     private let toolGuard: Guard
-    /// The running agent of each job, for messages sent while it works.
+    /// Inboxes of the agents at work, by run, for messages sent while they work.
     private var inboxes: [String: AgentInbox] = [:]
+    /// The run answering the user in each job (not a delegated one).
+    private var mainRuns: [String: String] = [:]
+    private var delegations: [String: Delegation] = [:]
+    private var delegationTasks: [String: Task<Void, Never>] = [:]
+    private var delegationSessions: [String: String] = [:]
+    private var delegationWorktrees: [String: Worktree] = [:]
+    private var terminals: [String: TerminalSession] = [:]
 
     public init(config: Config, store: Store) throws {
         guard let omlxURL = URL(string: config.omlx.url), let openRouterURL = URL(string: config.openrouterURL) else {
@@ -240,6 +247,7 @@ public actor Engine {
     public func cancel(_ jobID: String) async -> Bool {
         guard let run = runs[jobID] else { return false }
         run.cancel()
+        for delegation in delegations.values where delegation.jobID == jobID { delegationTasks[delegation.id]?.cancel() }
         for approval in await approvals.expireAll(jobID: jobID, with: .expired) {
             await recordApproval(approval, state: ApprovalAnswer.expired.rawValue)
         }
@@ -298,12 +306,18 @@ public actor Engine {
         var handledBy = route.destination
         do {
             if route.destination.isCLI { try await prepareWorktree(jobID) }
-            if route.destination == .conductor {
-                (reply, handledBy) = try await conduct(jobID: jobID, text: analysis.text)
-            } else {
-                (reply, handledBy) = try await runAgent(route.destination, jobID: jobID, prompt: analysis.text,
-                                                        continuing: !submission.isNew)
+            // A job the conductor led keeps its conductor when Claude would take the next turn anyway.
+            let orchestrated = route.destination == .conductor
+                || (route.destination == .claude && continuing != nil && wasOrchestrated(jobID))
+            var spec = RunSpec(destination: orchestrated ? .claude : route.destination, prompt: analysis.text,
+                               continuing: !submission.isNew)
+            if orchestrated {
+                spec.role = .conductor
+                spec.model = config.models.conductor
             }
+            let outcome = try await runAgent(spec, jobID: jobID)
+            reply = outcome.reply
+            handledBy = outcome.destination
         } catch {
             if Task.isCancelled || error is CancellationError {
                 status = .cancelled
@@ -314,7 +328,10 @@ public actor Engine {
             }
         }
         // A stopped turn still reports what it changed; git runs outside the cancelled task.
-        await Task { await self.settleWorktree(jobID) }.value
+        await Task {
+            await self.finishDelegations(jobID)
+            await self.settleWorktree(jobID)
+        }.value
         update(jobID) {
             $0.status = status
             if status == .done { $0.lastDestination = handledBy }
@@ -328,6 +345,10 @@ public actor Engine {
             }
             await self.archive(jobID)
         }
+    }
+
+    private func wasOrchestrated(_ jobID: String) -> Bool {
+        ((try? store.events(of: jobID)) ?? []).contains { $0.kind == .run && $0.data?["role"]?.string == RunRole.conductor.rawValue }
     }
 
     /// Makes the job's capsule searchable and lets the local model propose memories.
@@ -359,24 +380,41 @@ public actor Engine {
         return next
     }
 
-    private func runAgent(
-        _ destination: Destination,
-        jobID: String,
-        prompt: String,
-        continuing: Bool,
-        resume: String? = nil,
-        model: String? = nil,
-        allowFallback: Bool = true,
-        parent: String? = nil,
-        role: RunRole = .agent
-    ) async throws -> (String, Destination) {
+    /// How one agent run is set up.
+    struct RunSpec: Sendable {
+        var destination: Destination
+        var prompt: String
+        var continuing = false
+        var resume: String?
+        var model: String?
+        var effort: Effort?
+        var allowFallback = true
+        var parent: String?
+        var role: RunRole = .agent
+        var id = Job.newID()
+        var title: String?
+        /// Delegated runs work in their own folder and keep their session off the job's.
+        var workdir: URL?
+        var delegated = false
+    }
+
+    struct RunOutcome: Sendable {
+        var reply: String
+        var destination: Destination
+        var session: String?
+    }
+
+    private func runAgent(_ spec: RunSpec, jobID: String) async throws -> RunOutcome {
+        var spec = spec
+        if spec.destination == .local, spec.effort == .high { spec.destination = .heavy }
+        let destination = spec.destination
         guard let agent = agent(for: destination), let job = try store.job(jobID) else {
             throw KatusError("no agent for \(destination.rawValue)")
         }
-        let session = resume ?? (continuing ? (try? store.session(jobID: jobID, destination: destination)) ?? nil : nil)
+        let session = spec.resume ?? (spec.continuing && !spec.delegated ? (try? store.session(jobID: jobID, destination: destination)) ?? nil : nil)
         var system = config.profile
         var history: [ChatMessage] = []
-        if continuing && session == nil {
+        if spec.continuing && session == nil && !spec.delegated {
             // Another agent had this job: hand over the capsule (and recent turns for chat models).
             if let capsule = job.capsule { system += "\n\nContext of this job so far:\n" + capsule }
             if !destination.isCLI {
@@ -387,58 +425,76 @@ public actor Engine {
             }
         }
         // Claude and Codex get the memory tools per run; agy only takes MCP servers globally.
-        // Claude's permission requests come back through the same server.
+        // The conductor also gets the tools to delegate and open terminals.
         var tools: KatusTools?
         if destination == .claude || destination == .codex, let binary = katusBinary {
-            tools = KatusTools(binary: binary, jobID: jobID)
+            tools = KatusTools(binary: binary, jobID: jobID, run: spec.id, orchestrator: spec.role == .conductor)
             system += "\n\n" + Self.memoryInstructions
         }
-        if let worktree = job.worktree, destination.isCLI {
-            system += "\n\n" + Self.worktreeInstructions(worktree)
+        if spec.role == .conductor { system += "\n\n" + Self.orchestratorInstructions(available: available) }
+        if destination.isCLI, let worktree = spec.delegated ? delegationWorktrees[spec.id] : job.worktree {
+            system += "\n\n" + Self.worktreeInstructions(worktree, delegated: spec.delegated)
         }
-        let resolvedModel = model ?? config.model(for: destination)
-        let review: ToolReviewer = { call in await self.review(call, jobID: jobID, destination: destination) }
-        let ask: QuestionAsker = { items in await self.askUser(jobID: jobID, destination: destination, items: items) }
+        let model = spec.model ?? Self.model(for: destination, effort: spec.effort) ?? config.model(for: destination)
+        let run = spec.id
+        let review: ToolReviewer = { call in await self.review(call, jobID: jobID, destination: destination, run: run) }
+        let ask: QuestionAsker = { items in await self.askUser(jobID: jobID, destination: destination, items: items, run: run) }
         let inbox = AgentInbox()
-        inboxes[jobID] = inbox
-        defer { if inboxes[jobID] === inbox { inboxes[jobID] = nil } }
-        let request = AgentRequest(prompt: prompt, system: system, cwd: try workingDirectory(job), session: session,
-                                   model: resolvedModel, history: history, tools: tools,
-                                   review: review, ask: ask, inbox: inbox)
-        let run = Job.newID()
+        inboxes[run] = inbox
+        if !spec.delegated { mainRuns[jobID] = run }
+        defer {
+            inboxes[run] = nil
+            if mainRuns[jobID] == run { mainRuns[jobID] = nil }
+        }
+        let request = AgentRequest(prompt: spec.prompt, system: system, cwd: try spec.workdir ?? workingDirectory(job),
+                                   session: session, model: model, history: history, tools: tools,
+                                   review: review, ask: ask, inbox: inbox, effort: spec.effort)
         do {
-            let result = try await tracked(run, jobID: jobID, destination: destination, role: role, parent: parent,
-                                           model: resolvedModel) {
+            let result = try await tracked(spec, model: model, jobID: jobID) {
                 try await gated(destination) {
-                    try await self.consume(agent.run(request), jobID: jobID, destination: destination)
+                    try await self.consume(agent.run(request), jobID: jobID, destination: destination, run: run,
+                                           delegated: spec.delegated)
                 }
             }
-            return (result.reply, destination)
-        } catch let error as AgentError where error.rateLimited && allowFallback {
+            return RunOutcome(reply: result.reply, destination: destination, session: result.session)
+        } catch let error as AgentError where error.rateLimited && spec.allowFallback {
             guard let (next, nextModel) = fallback(for: destination) else { throw error }
             await record(Event(jobID: jobID, kind: .warning, destination: destination,
-                               text: "\(destination.rawValue) hit a rate limit, retrying on \(next.rawValue)"))
-            return try await runAgent(next, jobID: jobID, prompt: prompt, continuing: continuing,
-                                      model: nextModel, allowFallback: false, parent: run, role: .retry)
+                               text: "\(destination.rawValue) hit a rate limit, retrying on \(next.rawValue)",
+                               data: .object(["run": .string(run)])))
+            var retry = spec
+            retry.destination = next
+            retry.model = nextModel
+            retry.allowFallback = false
+            retry.parent = run
+            retry.role = .retry
+            retry.id = Job.newID()
+            retry.resume = nil
+            return try await runAgent(retry, jobID: jobID)
+        }
+    }
+
+    /// The model inside an agent that fits the effort; nil keeps the configured one.
+    static func model(for destination: Destination, effort: Effort?) -> String? {
+        guard destination == .claude, let effort else { return nil }
+        return switch effort {
+        case .low: "haiku"
+        case .medium: "sonnet"
+        case .high: "opus"
         }
     }
 
     /// Records when an agent run starts and ends, so the Desk can draw it.
-    private func tracked<T: Sendable>(
-        _ run: String,
-        jobID: String,
-        destination: Destination,
-        role: RunRole,
-        parent: String?,
-        model: String?,
-        _ body: () async throws -> T
-    ) async throws -> T {
-        var data: [String: JSONValue] = ["run": .string(run), "role": .string(role.rawValue)]
-        if let parent { data["parent"] = .string(parent) }
+    private func tracked<T: Sendable>(_ spec: RunSpec, model: String?, jobID: String,
+                                      _ body: () async throws -> T) async throws -> T {
+        var data: [String: JSONValue] = ["run": .string(spec.id), "role": .string(spec.role.rawValue)]
+        if let parent = spec.parent { data["parent"] = .string(parent) }
         if let model { data["model"] = .string(model) }
+        if let title = spec.title { data["title"] = .string(title) }
+        if let effort = spec.effort { data["effort"] = .string(effort.rawValue) }
         func mark(_ state: String) async {
             data["state"] = .string(state)
-            await record(Event(jobID: jobID, kind: .run, destination: destination, data: .object(data)))
+            await record(Event(jobID: jobID, kind: .run, destination: spec.destination, data: .object(data)))
         }
         await mark("started")
         do {
@@ -467,147 +523,320 @@ public actor Engine {
     private struct AgentResult: Sendable {
         var reply: String
         var structured: JSONValue?
+        var session: String?
     }
 
+    /// Every event carries its run, so the app can tell apart agents working on one job in parallel.
     private func consume(
         _ stream: AsyncThrowingStream<AgentEvent, Error>,
         jobID: String,
         destination: Destination,
-        recordReply: Bool = true
+        run: String,
+        delegated: Bool
     ) async throws -> AgentResult {
         var result: AgentResult?
+        var session: String?
+        func tagged(_ extra: [String: JSONValue] = [:]) -> JSONValue {
+            .object(extra.merging(["run": .string(run)]) { $1 })
+        }
         for try await event in stream {
             switch event {
             case .session(let id):
-                try? store.saveSession(jobID: jobID, destination: destination, session: id)
-                await record(Event(jobID: jobID, kind: .session, destination: destination, text: id))
+                session = id
+                // A delegated agent's session stays with its run, so it never replaces the job's own.
+                if !delegated { try? store.saveSession(jobID: jobID, destination: destination, session: id) }
+                await record(Event(jobID: jobID, kind: .session, destination: destination, text: id, data: tagged()))
             case .text(let text):
                 // Streamed deltas are live-only; the final reply is what gets stored.
-                await hub.publish(Event(jobID: jobID, kind: .text, destination: destination, text: text))
+                await hub.publish(Event(jobID: jobID, kind: .text, destination: destination, text: text, data: tagged()))
             case .tool(let name, let detail):
                 await record(Event(jobID: jobID, kind: .tool, destination: destination, text: name,
-                                   data: .object(["detail": .string(detail)])))
+                                   data: tagged(["detail": .string(detail)])))
             case .usage(let input, let output, let cost):
                 var data: [String: JSONValue] = ["input": .number(Double(input)), "output": .number(Double(output))]
                 if let cost { data["costUSD"] = .number(cost) }
-                await record(Event(jobID: jobID, kind: .usage, destination: destination, data: .object(data)))
+                await record(Event(jobID: jobID, kind: .usage, destination: destination, data: tagged(data)))
             case .warning(let text):
-                await record(Event(jobID: jobID, kind: .warning, destination: destination, text: text))
+                await record(Event(jobID: jobID, kind: .warning, destination: destination, text: text, data: tagged()))
             case .done(let reply, let structured):
                 result = AgentResult(reply: reply, structured: structured)
             }
         }
         try Task.checkCancellation()
-        guard let result else { throw AgentError(message: "\(destination.rawValue) ended without a reply") }
-        if recordReply {
-            await record(Event(jobID: jobID, kind: .reply, destination: destination, text: result.reply))
-        }
+        guard var result else { throw AgentError(message: "\(destination.rawValue) ended without a reply") }
+        result.session = session
+        await record(Event(jobID: jobID, kind: .reply, destination: destination, text: result.reply,
+                           data: tagged(delegated ? ["delegated": .bool(true)] : [:])))
         return result
     }
 
-    // MARK: Conductor
+    // MARK: Orchestration
 
-    static let conductorInstructions = """
-    You are the conductor of Katus, a personal agent orchestrator. Before doing anything, decide who should handle the user's request. Do not use tools in this step.
-    You may delegate to:
-    - local: small local model, simple text work.
-    - heavy: larger local model, for private content.
-    - codex: coding work inside a repository.
-    - agy: web research, news, long documents, images.
-    - openrouter: general knowledge with no personal data.
-    Choose "execute" when you are the best fit (writing, analysis, planning, Notion or Obsidian, multi-step work). Then "brief" is a one-line plan, never the answer itself.
-    Choose "delegate" otherwise. Then "brief" must be a complete, self-contained instruction for that agent that keeps every important detail of the request.
-    "title" has up to 6 words in the request's language.
-    """
-
-    /// The conductor can only delegate to agents that are available right now.
-    static func conductorSchema(available: Set<Destination>) -> String {
-        let delegates: [JSONValue] = [Destination.local, .heavy, .codex, .agy, .openrouter]
-            .filter { available.contains($0) }
-            .map { .string($0.rawValue) }
-        let schema: JSONValue = .object([
-            "type": .string("object"),
-            "properties": .object([
-                "action": .object(["type": .string("string"), "enum": .array([.string("execute"), .string("delegate")])]),
-                "destination": .object(["type": .string("string"), "enum": .array(delegates)]),
-                "brief": .object(["type": .string("string")]),
-                "title": .object(["type": .string("string")]),
-                "reason": .object(["type": .string("string")]),
-            ]),
-            "required": .array(["action", "destination", "brief", "title", "reason"].map { .string($0) }),
-            "additionalProperties": .bool(false),
-        ])
-        return schema.compactText
+    static func orchestratorInstructions(available: Set<Destination>) -> String {
+        let guide: [(Destination, String)] = [
+            (.codex, "code changes, bug fixes, refactors and tests in the repository"),
+            (.claude, "writing, analysis, planning, documentation, Notion and Obsidian"),
+            (.agy, "web research, current information, long documents, images"),
+            (.local, "quick text work on this Mac (summaries, extraction); effort high uses the larger local model"),
+            (.openrouter, "general knowledge with no personal data"),
+        ]
+        let agents = guide.filter { available.contains($0.0) }.map { "- \($0.0.rawValue): \($0.1)" }.joined(separator: "\n")
+        return """
+        You lead this job and can hand parts of it to other agents with the katus tools. Do quick work and anything \
+        that needs judgment across the whole job yourself. Delegate well-defined subtasks to the agent that fits best, \
+        several at once when they do not depend on each other:
+        \(agents)
+        Leave agent out of delegate to let Katus choose. Effort picks the model: low for simple, mechanical work; \
+        high for hard problems. A delegated agent does not see this conversation, so each task must be complete and \
+        self-contained. Code agents work in their own copy of the repository, branched from your last commit: commit \
+        what they need first, and when one finishes merge its branch into your worktree (git merge <branch>), \
+        resolving conflicts. Use wait_for to collect results and message_agent to correct an agent while it works. \
+        Long-running commands (dev servers, watchers) go in open_terminal; check them with read_terminal. When the \
+        work is done, reply to the user with the outcome.
+        """
     }
 
-    /// Stage 2: Claude reads the whole request, then either keeps it (resuming the
-    /// same session, so the large input is already in context) or writes a brief
-    /// for another agent.
-    private func conduct(jobID: String, text: String) async throws -> (String, Destination) {
-        let folder = Paths.jobFolder(jobID)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let inputFile = folder.appending(path: "input-\(Int(Date().timeIntervalSince1970)).md")
-        try text.write(to: inputFile, atomically: true, encoding: .utf8)
+    /// Routes a subtask the conductor did not assign: same gatekeeper, minus the conductor itself.
+    private func pickAgent(for task: String, job: Job) async -> Destination {
+        let route = await router.route(Rules.analyze(task), privateJob: job.isPrivate, continuing: nil,
+                                       corrections: (try? store.corrections()) ?? [],
+                                       available: available.subtracting([.conductor]),
+                                       gatekeeperModel: agentSettings.activeGatekeeper, gemmaAllowed: localModelsOn)
+        return route.destination == .conductor ? .claude : route.destination
+    }
 
-        guard let job = try store.job(jobID), let claude = agents[.claude] else { throw KatusError("job \(jobID) vanished") }
-        let request = AgentRequest(prompt: text, system: config.profile + "\n\n" + Self.conductorInstructions,
-                                   cwd: try workingDirectory(job), model: config.models.conductor,
-                                   jsonSchema: Self.conductorSchema(available: available), noTools: true)
-        let clock = ContinuousClock()
-        let start = clock.now
-        let conductorRun = Job.newID()
-        let planned = try await tracked(conductorRun, jobID: jobID, destination: .claude, role: .conductor, parent: nil,
-                                        model: config.models.conductor) {
-            try await gated(.claude) {
-                try await self.consume(claude.run(request), jobID: jobID, destination: .claude, recordReply: false)
+    /// Starts a subtask on another agent and returns at once; `waitForDelegations` collects it.
+    public func delegate(jobID: String, task: String, agent: Destination?, effort: Effort?, title: String?,
+                         parent: String?) async throws -> Delegation {
+        guard runs[jobID] != nil, let job = try store.job(jobID) else { throw KatusError("The job is not running.") }
+        var destination: Destination
+        if let agent { destination = agent } else { destination = await pickAgent(for: task, job: job) }
+        if destination == .conductor { destination = .claude }
+        guard available.contains(destination) else { throw KatusError("\(destination.rawValue) is turned off in Katus.") }
+        if job.isPrivate && destination.isCloud {
+            throw KatusError("This job is private: only local and heavy may take its subtasks.")
+        }
+        let id = Job.newID()
+        let name = title.flatMap { $0.isEmpty ? nil : $0 } ?? Job.placeholderTitle(task)
+        var delegation = Delegation(id: id, jobID: jobID, title: name, task: task, destination: destination,
+                                    model: Self.model(for: destination, effort: effort) ?? config.model(for: destination),
+                                    effort: effort, state: .running, startedAt: .now)
+        var workdir: URL?
+        if destination.isCLI {
+            if let parentTree = job.worktree {
+                let child = try await worktrees.prepareChild(of: parentTree, runID: id, title: name)
+                delegationWorktrees[id] = child
+                delegation.branch = child.branch
+                workdir = child.directory
+            } else {
+                workdir = try workingDirectory(job)
             }
         }
-        let latency = (clock.now - start).milliseconds
-        guard let plan = planned.structured, let action = plan["action"]?.string else {
-            throw KatusError("the conductor returned no plan")
-        }
-        if let title = plan["title"]?.string, !title.isEmpty {
-            update(jobID) { if $0.title == Job.placeholderTitle(text) { $0.title = title } }
-        }
-        let reason = plan["reason"]?.string ?? ""
-        let target = plan["destination"]?.string.flatMap(Destination.init(rawValue:))
+        delegations[id] = delegation
+        let spec = RunSpec(destination: destination, prompt: task, effort: effort, parent: parent ?? mainRuns[jobID],
+                           role: .delegate, id: id, title: name, workdir: workdir, delegated: true)
+        delegationTasks[id] = Task { await self.runDelegation(spec, jobID: jobID) }
+        return delegation
+    }
 
-        if action == "delegate", let target, target != .claude, target != .conductor {
-            await recordDecision(jobID: jobID, input: text, route: Route(
-                destination: target, stage: .conductor, confidence: nil, reason: reason, latencyMs: latency))
-            var prompt = plan["brief"]?.string ?? text
-            if target.isCLI {
-                prompt += "\n\nThe full original request is saved at: \(inputFile.path)"
-            } else if Rules.estimateTokens(text) < 24_000 {
-                prompt += "\n\nOriginal request:\n\(text)"
+    private func runDelegation(_ spec: RunSpec, jobID: String) async {
+        var state = Delegation.State.done
+        var reply: String?
+        var failure: String?
+        do {
+            let outcome = try await runAgent(spec, jobID: jobID)
+            reply = outcome.reply
+            if let session = outcome.session { delegationSessions[spec.id] = session }
+        } catch {
+            state = Task.isCancelled || error is CancellationError ? .cancelled : .failed
+            failure = error.localizedDescription
+        }
+        // Commit what it changed, so the conductor can merge the branch.
+        if let child = delegationWorktrees[spec.id] {
+            _ = try? await worktrees.commitAll(child, message: spec.title ?? "Katus subtask")
+            if let changes = try? await worktrees.changes(child), !changes.isEmpty {
+                delegations[spec.id]?.changes = changes.summary
             }
-            return try await runAgent(target, jobID: jobID, prompt: prompt, continuing: false,
-                                      parent: conductorRun, role: .delegate)
         }
+        delegations[spec.id]?.state = state
+        delegations[spec.id]?.reply = reply
+        delegations[spec.id]?.error = failure
+        delegations[spec.id]?.endedAt = .now
+        delegationTasks[spec.id] = nil
+    }
 
-        await recordDecision(jobID: jobID, input: text, route: Route(
-            destination: .claude, stage: .conductor, confidence: nil, reason: reason, latencyMs: latency))
-        let session = try? store.session(jobID: jobID, destination: .claude)
-        return try await runAgent(.claude, jobID: jobID, prompt: "Decision: you handle this yourself. Go ahead with the request.",
-                                  continuing: true, resume: session ?? nil, parent: conductorRun, role: .delegate)
+    /// Waits until the given delegations (all of the job's, when empty) finish or the time runs out.
+    public func waitForDelegations(jobID: String, ids: [String], timeout: Int) async -> [Delegation] {
+        let deadline = Date.now.addingTimeInterval(TimeInterval(max(1, timeout)))
+        func selected() -> [Delegation] {
+            let mine = delegations.values.filter { $0.jobID == jobID }
+            return (ids.isEmpty ? mine : mine.filter { ids.contains($0.id) }).sorted { $0.startedAt < $1.startedAt }
+        }
+        while Date.now < deadline, selected().contains(where: { $0.state == .running }) {
+            try? await Task.sleep(for: .seconds(1))
+            if Task.isCancelled { break }
+        }
+        return selected()
+    }
+
+    public func delegations(of jobID: String) -> [Delegation] {
+        delegations.values.filter { $0.jobID == jobID }.sorted { $0.startedAt < $1.startedAt }
+    }
+
+    /// Steers a delegated agent at work, or gives a finished one a follow-up in the same session.
+    public func message(delegation id: String, text: String) async throws {
+        guard let delegation = delegations[id] else { throw KatusError("No agent \(id) in this job.") }
+        if delegation.state == .running {
+            guard inboxes[id]?.post(text) == true else { throw KatusError("Agent \(id) cannot take messages right now.") }
+            await record(Event(jobID: delegation.jobID, kind: .steer, text: text, data: .object(["run": .string(id)])))
+            return
+        }
+        guard runs[delegation.jobID] != nil else { throw KatusError("The job is not running.") }
+        delegations[id]?.state = .running
+        delegations[id]?.reply = nil
+        delegations[id]?.error = nil
+        let spec = RunSpec(destination: delegation.destination, prompt: text, resume: delegationSessions[id],
+                           effort: delegation.effort, parent: mainRuns[delegation.jobID], role: .delegate, id: id,
+                           title: delegation.title, workdir: delegationWorktrees[id]?.directory ?? jobFolder(delegation.jobID),
+                           delegated: true)
+        delegationTasks[id] = Task { await self.runDelegation(spec, jobID: delegation.jobID) }
+    }
+
+    public func stop(delegation id: String) {
+        delegationTasks[id]?.cancel()
+    }
+
+    /// Ends the job's delegations when its turn is over: stops those still running and removes
+    /// their worktrees (a branch nobody merged is kept).
+    private func finishDelegations(_ jobID: String) async {
+        let mine = delegations.values.filter { $0.jobID == jobID }.map(\.id)
+        for id in mine {
+            if let task = delegationTasks[id] {
+                task.cancel()
+                await task.value
+            }
+            if let child = delegationWorktrees.removeValue(forKey: id) { await worktrees.removeChild(child) }
+        }
+    }
+
+    // MARK: Terminals
+
+    /// Opens a pseudo terminal in the job's folder. Its output streams to the app live; opening and
+    /// exiting are stored, so the job shows its terminals after a restart of the app.
+    public func openTerminal(jobID: String, command: String, title: String?, kind: TerminalKind = .shell,
+                             destination: Destination? = nil, cwd: URL? = nil) async throws -> TerminalInfo {
+        guard let job = try store.job(jobID) else { throw KatusError("job \(jobID) not found") }
+        let folder = try cwd ?? workingDirectory(job)
+        let info = TerminalInfo(id: Job.newID(), jobID: jobID, title: title.flatMap { $0.isEmpty ? nil : $0 } ?? command,
+                                command: command, cwd: folder.path, kind: kind, destination: destination,
+                                running: true, exitCode: nil, startedAt: .now)
+        // Output events go out in order through one stream per terminal.
+        let (stream, sink) = AsyncStream<Event>.makeStream()
+        let hub = self.hub
+        Task { for await event in stream { await hub.publish(event) } }
+        let session = TerminalSession(info: info, onOutput: { _, data, sequence in
+            sink.yield(Event(jobID: jobID, kind: .terminal, destination: destination, data: .object([
+                "terminal": .string(info.id), "output": .string(data.base64EncodedString()), "seq": .number(Double(sequence)),
+            ])))
+        }, onExit: { finished in
+            sink.finish()
+            Task { await self.recordTerminal(finished, state: "exited") }
+        })
+        terminals[info.id] = session
+        session.start(environment: SystemEnv.forChildren())
+        await recordTerminal(info, state: "opened")
+        return info
+    }
+
+    private func recordTerminal(_ info: TerminalInfo, state: String) async {
+        var data: [String: JSONValue] = ["terminal": .string(info.id), "state": .string(state)]
+        if let encoded = try? JSONEncoder().encode(info), let json = JSONValue.parse(encoded) { data["info"] = json }
+        await record(Event(jobID: info.jobID, kind: .terminal, destination: info.destination, text: info.title, data: .object(data)))
+    }
+
+    private func terminal(_ id: String) throws -> TerminalSession {
+        guard let session = terminals[id] else { throw KatusError("No terminal \(id).") }
+        return session
+    }
+
+    public func terminals(of jobID: String) -> [TerminalInfo] {
+        terminals.values.map(\.snapshot).filter { $0.jobID == jobID }.sorted { $0.startedAt < $1.startedAt }
+    }
+
+    public func writeTerminal(_ id: String, data: Data) throws {
+        try terminal(id).write(data)
+    }
+
+    public func resizeTerminal(_ id: String, cols: Int, rows: Int) throws {
+        try terminal(id).resize(cols: cols, rows: rows)
+    }
+
+    /// Everything the terminal printed so far, for a view that attaches late, with the number
+    /// of its last chunk so live chunks already included can be skipped.
+    public func replayTerminal(_ id: String) throws -> (Data, Int) {
+        try terminal(id).replay()
+    }
+
+    public func terminalText(_ id: String, lines: Int) throws -> (TerminalInfo, String) {
+        let session = try terminal(id)
+        return (session.snapshot, session.text(lines: lines))
+    }
+
+    public func closeTerminal(_ id: String) throws {
+        try terminal(id).terminate()
+    }
+
+    /// Continues an agent's session by hand: its interactive CLI, resumed in a terminal of the job.
+    public func takeOver(jobID: String, run: String?) async throws -> TerminalInfo {
+        guard let job = try store.job(jobID) else { throw KatusError("job \(jobID) not found") }
+        let destination: Destination
+        let session: String
+        var folder: URL?
+        if let run, let delegation = delegations[run] {
+            guard delegation.state != .running else { throw KatusError("That agent is still working. Stop it first.") }
+            guard let id = delegationSessions[run] else { throw KatusError("That agent has no session to continue.") }
+            destination = delegation.destination
+            session = id
+            folder = delegationWorktrees[run]?.directory
+        } else {
+            guard runs[jobID] == nil else { throw KatusError("The job is still running. Wait for it, or stop it first.") }
+            guard let last = job.lastDestination, let id = try store.session(jobID: jobID, destination: last) else {
+                throw KatusError("This job has no agent session to continue.")
+            }
+            destination = last
+            session = id
+        }
+        let command: String
+        switch destination {
+        case .claude: command = "\(Self.quoted(config.binaryPath(config.claude))) --resume \(session)"
+        case .codex: command = "\(Self.quoted(config.binaryPath(config.codex))) resume \(session)"
+        case .agy: command = "\(Self.quoted(config.binaryPath(config.agy))) --conversation \(session)"
+        default: throw KatusError("\(destination.rawValue) has no interactive session.")
+        }
+        return try await openTerminal(jobID: jobID, command: command, title: "\(destination.rawValue) session",
+                                      kind: .takeOver, destination: destination, cwd: folder)
+    }
+
+    private static func quoted(_ path: String) -> String {
+        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     // MARK: Guard
 
     /// Every tool call that changes something comes here first. Routine work passes at once;
     /// what the guard finds worth asking waits for the user.
-    func review(_ call: ToolCall, jobID: String, destination: Destination) async -> ToolVerdict {
+    func review(_ call: ToolCall, jobID: String, destination: Destination, run: String? = nil) async -> ToolVerdict {
         if trustedJobs.contains(jobID) { return .allowed }
         guard let job = try? store.job(jobID) else { return .allowed }
         let verdict = await toolGuard.review(call, context: guardContext(job), preferred: agentSettings.activeGatekeeper,
                                              gemmaAllowed: localModelsOn)
         switch verdict.decision {
         case .allow:
-            if verdict.source == .classifier { await recordGuard(call, verdict, jobID: jobID, destination: destination) }
+            if verdict.source == .classifier { await recordGuard(call, verdict, jobID: jobID, destination: destination, run: run) }
             return .allowed
         case .ask:
             let answer = await askApproval(jobID: jobID, destination: destination, tool: call.tool, detail: call.detail,
-                                           reason: verdict.reason)
+                                           reason: verdict.reason, run: run)
             if answer.allows { return .allowed }
             return .denied(answer == .expired ? "Nobody answered in time, so this did not run." : "The user said no to this.")
         }
@@ -620,13 +849,15 @@ public actor Engine {
         return GuardContext(request: request, folder: job.worktree != nil ? job.cwd : nil, workdir: workdir, policy: policy)
     }
 
-    private func recordGuard(_ call: ToolCall, _ verdict: GuardVerdict, jobID: String, destination: Destination) async {
-        await record(Event(jobID: jobID, kind: .guarded, destination: destination, text: call.detail, data: .object([
+    private func recordGuard(_ call: ToolCall, _ verdict: GuardVerdict, jobID: String, destination: Destination, run: String?) async {
+        var data: [String: JSONValue] = [
             "tool": .string(call.tool),
             "decision": .string(verdict.decision.rawValue),
             "source": .string(verdict.source.rawValue),
             "reason": .string(verdict.reason),
-        ])))
+        ]
+        if let run { data["run"] = .string(run) }
+        await record(Event(jobID: jobID, kind: .guarded, destination: destination, text: call.detail, data: .object(data)))
     }
 
     /// What the guard would decide for a shell command run in a folder, as if the user had asked for `request`.
@@ -654,9 +885,10 @@ public actor Engine {
 
     /// Asks the user whether an agent may go ahead, and waits for the answer.
     public func askApproval(jobID: String, destination: Destination, tool: String, detail: String,
-                            reason: String?) async -> ApprovalAnswer {
+                            reason: String?, run: String? = nil) async -> ApprovalAnswer {
         if trustedJobs.contains(jobID) { return .allow }
-        let approval = Approval(jobID: jobID, destination: destination, tool: tool, detail: detail, reason: reason)
+        var approval = Approval(jobID: jobID, destination: destination, tool: tool, detail: detail, reason: reason)
+        approval.run = run
         await approvals.open(approval)
         await recordApproval(approval, state: "pending")
         let timer = expire(after: config.approvalMinutes) { await $0.answerApproval(approval.id, with: .expired) }
@@ -688,9 +920,10 @@ public actor Engine {
     // MARK: Questions
 
     /// Puts an agent's questions to the user and waits for the answers; nil when nobody answered.
-    public func askUser(jobID: String, destination: Destination, items: [QuestionItem]) async -> QuestionAnswers? {
+    public func askUser(jobID: String, destination: Destination, items: [QuestionItem], run: String? = nil) async -> QuestionAnswers? {
         guard !items.isEmpty else { return [:] }
-        let question = UserQuestion(jobID: jobID, destination: destination, items: items)
+        var question = UserQuestion(jobID: jobID, destination: destination, items: items)
+        question.run = run
         await questions.open(question)
         await recordQuestion(question, answers: nil, pending: true)
         let timer = expire(after: config.approvalMinutes) { await $0.answerQuestion(question.id, answers: nil) }
@@ -718,6 +951,7 @@ public actor Engine {
         ]
         if let items = try? JSONEncoder().encode(question.items), let json = JSONValue.parse(items) { data["items"] = json }
         if let answers { data["answers"] = .object(answers.mapValues { .string($0) }) }
+        if let run = question.run { data["run"] = .string(run) }
         await record(Event(jobID: question.jobID, kind: .question, destination: question.destination,
                            text: question.items.first?.question, data: .object(data)))
     }
@@ -726,7 +960,7 @@ public actor Engine {
 
     /// Sends a message to the agent working on the job right now. False when none is running.
     public func steer(_ jobID: String, text: String) async -> Bool {
-        guard let inbox = inboxes[jobID], inbox.post(text) else { return false }
+        guard let run = mainRuns[jobID], let inbox = inboxes[run], inbox.post(text) else { return false }
         await record(Event(jobID: jobID, kind: .steer, text: text))
         return true
     }
@@ -738,14 +972,23 @@ public actor Engine {
             "state": .string(state),
         ]
         if let reason = approval.reason { data["reason"] = .string(reason) }
+        if let run = approval.run { data["run"] = .string(run) }
         await record(Event(jobID: approval.jobID, kind: .approval, destination: approval.destination,
                            text: approval.detail, data: .object(data)))
     }
 
     // MARK: Worktrees
 
-    static func worktreeInstructions(_ worktree: Worktree) -> String {
-        """
+    static func worktreeInstructions(_ worktree: Worktree, delegated: Bool = false) -> String {
+        if delegated {
+            return """
+            You are working in your own git worktree: \(worktree.path), on branch \(worktree.branch), branched from \
+            \(worktree.base ?? "the job's branch") at commit \(worktree.baseCommit.prefix(8)). Other agents work in parallel \
+            in their own copies. Change files only here and commit your work when you finish; the agent that gave you \
+            this task merges your branch. Do not push.
+            """
+        }
+        return """
         You are working in a git worktree made for this job: \(worktree.path), on branch \(worktree.branch), \
         created from \(worktree.base ?? "a detached HEAD") at commit \(worktree.baseCommit.prefix(8)). The user's own checkout \
         is \(worktree.repo); changes they have not committed there are not in this worktree, so read them there when the \
@@ -865,6 +1108,11 @@ public actor Engine {
     }
 
     // MARK: Helpers
+
+    private func jobFolder(_ jobID: String) -> URL? {
+        guard let job = try? store.job(jobID) else { return nil }
+        return try? workingDirectory(job)
+    }
 
     private func workingDirectory(_ job: Job) throws -> URL {
         if let worktree = job.worktree { return worktree.directory }

@@ -1,0 +1,171 @@
+import Foundation
+import SwiftTerm
+
+public enum TerminalKind: String, Codable, Sendable {
+    /// A command the conductor (or the user) runs and keeps an eye on: a dev server, tests in watch mode.
+    case shell
+    /// An agent's session continued by hand in its interactive CLI.
+    case takeOver
+}
+
+/// A terminal as the app and the conductor see it.
+public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var jobID: String
+    public var title: String
+    public var command: String
+    public var cwd: String
+    public var kind: TerminalKind
+    /// The agent whose session a take over continues.
+    public var destination: Destination?
+    public var running: Bool
+    public var exitCode: Int32?
+    public var startedAt: Date
+}
+
+/// A pseudo terminal owned by the engine, so it outlives the app window and the conductor can
+/// read it. Output is kept twice: raw, for the app to replay into its terminal view, and through a
+/// headless emulator, so `text` returns the screen as a person would read it.
+final class TerminalSession: @unchecked Sendable {
+    /// Raw output kept for replay when a view attaches.
+    static let backlogLimit = 1_000_000
+
+    private let lock = NSLock()
+    private var info: TerminalInfo
+    private var process: LocalProcess!
+    private var emulator: Terminal!
+    private var backlog = Data()
+    private var sequence = 0
+    private let queue: DispatchQueue
+    private let onOutput: (TerminalSession, Data, Int) -> Void
+    private let onExit: (TerminalInfo) -> Void
+    private let bridge = Bridge()
+    private var monitor: DispatchSourceProcess?
+    private var finished = false
+
+    init(info: TerminalInfo, onOutput: @escaping (TerminalSession, Data, Int) -> Void, onExit: @escaping (TerminalInfo) -> Void) {
+        self.info = info
+        self.onOutput = onOutput
+        self.onExit = onExit
+        self.queue = DispatchQueue(label: "dev.katus.terminal.\(info.id)")
+        bridge.session = self
+        emulator = Terminal(delegate: bridge, options: TerminalOptions(cols: 120, rows: 36, scrollback: 5000))
+        process = LocalProcess(delegate: bridge, dispatchQueue: queue)
+    }
+
+    var snapshot: TerminalInfo { lock.withLock { info } }
+    var id: String { info.id }
+
+    /// Runs `command` through a login shell, so it finds what the user's terminal finds.
+    func start(environment: [String: String]) {
+        var env = environment
+        env["TERM"] = "xterm-256color"
+        env["COLORTERM"] = "truecolor"
+        let variables = env.map { "\($0.key)=\($0.value)" }
+        process.startProcess(executable: "/bin/zsh", args: ["-l", "-c", info.command], environment: variables,
+                             currentDirectory: info.cwd)
+        let pid = process.shellPid
+        guard pid > 0 else {
+            exited(nil)
+            return
+        }
+        // SwiftTerm arms its own exit monitor before giving it a handler, so a command that ends at once
+        // can go unnoticed. This one has its handler first, and a check right after catches an early exit.
+        let monitor = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+        monitor.setEventHandler { [weak self] in self?.reap(pid) }
+        monitor.activate()
+        self.monitor = monitor
+        queue.async { [weak self] in self?.reap(pid) }
+    }
+
+    /// Reports the exit once the child is gone. Output still in flight gets a moment to arrive first.
+    private func reap(_ pid: pid_t) {
+        var status: Int32 = 0
+        let result = waitpid(pid, &status, WNOHANG)
+        guard result == pid || (result == -1 && errno == ECHILD) else { return }
+        let code: Int32? = result == pid && status & 0x7f == 0 ? (status >> 8) & 0xff : nil
+        monitor?.cancel()
+        queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.exited(code) }
+    }
+
+    func write(_ data: Data) {
+        process.send(data: ArraySlice([UInt8](data)))
+    }
+
+    func resize(cols: Int, rows: Int) {
+        guard cols > 0, rows > 0 else { return }
+        queue.async { [self] in
+            emulator.resize(cols: cols, rows: rows)
+            var size = winsize(ws_row: UInt16(rows), ws_col: UInt16(cols), ws_xpixel: 0, ws_ypixel: 0)
+            if process.running { _ = ioctl(process.childfd, TIOCSWINSZ, &size) }
+        }
+    }
+
+    /// The raw output so far and the sequence number of its last chunk.
+    func replay() -> (Data, Int) {
+        lock.withLock { (backlog, sequence) }
+    }
+
+    /// The last `lines` lines of the screen and scrollback, as plain text.
+    func text(lines: Int) -> String {
+        queue.sync {
+            let all = String(decoding: emulator.getBufferAsData(), as: UTF8.self)
+            let rows = all.split(separator: "\n", omittingEmptySubsequences: false)
+            var trimmed = rows[...]
+            while let last = trimmed.last, last.trimmingCharacters(in: .whitespaces).isEmpty { trimmed = trimmed.dropLast() }
+            return trimmed.suffix(lines).joined(separator: "\n")
+        }
+    }
+
+    func terminate() {
+        guard process.running else { return }
+        kill(process.shellPid, SIGTERM)
+        let pid = process.shellPid
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [process] in
+            if process?.running == true { kill(pid, SIGKILL) }
+        }
+    }
+
+    fileprivate func received(_ bytes: ArraySlice<UInt8>) {
+        emulator.feed(buffer: bytes)
+        let data = Data(bytes)
+        let number: Int = lock.withLock {
+            backlog.append(data)
+            if backlog.count > Self.backlogLimit { backlog = backlog.suffix(Self.backlogLimit / 2) }
+            sequence += 1
+            return sequence
+        }
+        onOutput(self, data, number)
+    }
+
+    fileprivate func exited(_ code: Int32?) {
+        let ended: TerminalInfo? = lock.withLock {
+            guard !finished else { return nil }
+            finished = true
+            info.running = false
+            info.exitCode = code
+            return info
+        }
+        if let ended { onExit(ended) }
+    }
+
+    fileprivate func windowSize() -> winsize {
+        winsize(ws_row: UInt16(emulator.rows), ws_col: UInt16(emulator.cols), ws_xpixel: 0, ws_ypixel: 0)
+    }
+
+    fileprivate func answer(_ data: ArraySlice<UInt8>) {
+        process.send(data: data)
+    }
+
+    /// SwiftTerm's delegates are class-bound protocols; this keeps the session itself free of them.
+    private final class Bridge: LocalProcessDelegate, TerminalDelegate {
+        weak var session: TerminalSession?
+
+        // Exits are reported by the session's own monitor.
+        func processTerminated(_ source: LocalProcess, exitCode: Int32?) {}
+        func dataReceived(slice: ArraySlice<UInt8>) { session?.received(slice) }
+        func getWindowSize() -> winsize { session?.windowSize() ?? winsize() }
+        // Replies the emulator owes the program, like cursor position reports.
+        func send(source: Terminal, data: ArraySlice<UInt8>) { session?.answer(data) }
+    }
+}

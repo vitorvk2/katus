@@ -233,6 +233,85 @@ public final class EngineServer: @unchecked Sendable {
             r.verdict = GuardCheck(decision: verdict.decision, reason: verdict.reason, source: verdict.source)
             try connection.send(r)
 
+        case .delegate:
+            guard let jobID = request.jobID, let task = request.text, !task.isEmpty else { throw KatusError("delegate needs jobID and text") }
+            var r = Response(kind: .ok)
+            r.delegation = try await engine.delegate(jobID: jobID, task: task, agent: request.destination, effort: request.effort,
+                                                     title: request.title, parent: request.runID)
+            try connection.send(r)
+
+        case .waitDelegations:
+            guard let jobID = request.jobID else { throw KatusError("waitDelegations needs jobID") }
+            var r = Response(kind: .ok)
+            r.delegations = await engine.waitForDelegations(jobID: jobID, ids: request.runIDs ?? [], timeout: request.timeout ?? 600)
+            try connection.send(r)
+
+        case .delegations:
+            var r = Response(kind: .ok)
+            r.delegations = await engine.delegations(of: try resolve(request.jobID))
+            try connection.send(r)
+
+        case .messageDelegation:
+            guard let id = request.runID, let text = request.text else { throw KatusError("messageDelegation needs runID and text") }
+            try await engine.message(delegation: id, text: text)
+            try connection.send(Response(kind: .ok))
+
+        case .stopDelegation:
+            guard let id = request.runID else { throw KatusError("stopDelegation needs runID") }
+            await engine.stop(delegation: id)
+            try connection.send(Response(kind: .ok))
+
+        case .openTerminal:
+            guard let command = request.text, !command.isEmpty else { throw KatusError("openTerminal needs text") }
+            var r = Response(kind: .ok)
+            r.terminal = try await engine.openTerminal(jobID: try resolve(request.jobID), command: command, title: request.title)
+            try connection.send(r)
+
+        case .terminals:
+            var r = Response(kind: .ok)
+            r.terminals = await engine.terminals(of: try resolve(request.jobID))
+            try connection.send(r)
+
+        case .terminalInput:
+            guard let id = request.terminalID, let bytes = request.bytes.flatMap({ Data(base64Encoded: $0) }) else {
+                throw KatusError("terminalInput needs terminalID and bytes")
+            }
+            try await engine.writeTerminal(id, data: bytes)
+            try connection.send(Response(kind: .ok))
+
+        case .terminalResize:
+            guard let id = request.terminalID, let cols = request.cols, let rows = request.rows else {
+                throw KatusError("terminalResize needs terminalID, cols and rows")
+            }
+            try await engine.resizeTerminal(id, cols: cols, rows: rows)
+            try connection.send(Response(kind: .ok))
+
+        case .terminalReplay:
+            guard let id = request.terminalID else { throw KatusError("terminalReplay needs terminalID") }
+            let (data, sequence) = try await engine.replayTerminal(id)
+            var r = Response(kind: .ok)
+            r.bytes = data.base64EncodedString()
+            r.sequence = sequence
+            try connection.send(r)
+
+        case .terminalText:
+            guard let id = request.terminalID else { throw KatusError("terminalText needs terminalID") }
+            let (info, text) = try await engine.terminalText(id, lines: request.limit ?? 60)
+            var r = Response(kind: .ok)
+            r.terminal = info
+            r.text = text
+            try connection.send(r)
+
+        case .closeTerminal:
+            guard let id = request.terminalID else { throw KatusError("closeTerminal needs terminalID") }
+            try await engine.closeTerminal(id)
+            try connection.send(Response(kind: .ok))
+
+        case .takeOver:
+            var r = Response(kind: .ok)
+            r.terminal = try await engine.takeOver(jobID: try resolve(request.jobID), run: request.runID)
+            try connection.send(r)
+
         case .subscribe:
             let (token, stream) = await engine.hub.subscribe(jobID: request.jobID)
             defer { Task { await engine.hub.unsubscribe(token) } }

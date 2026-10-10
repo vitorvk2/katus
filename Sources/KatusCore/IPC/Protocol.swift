@@ -38,6 +38,21 @@ public enum Operation: String, Codable, Sendable {
     case folderPolicy
     /// What the guard would do with a command (`text`) run in `path`, without running it.
     case guardCheck
+    // Orchestration, called by the conductor's katus tools.
+    case delegate
+    case waitDelegations
+    case delegations
+    case messageDelegation
+    case stopDelegation
+    // Terminals.
+    case openTerminal
+    case terminals
+    case terminalInput
+    case terminalResize
+    case terminalReplay
+    case terminalText
+    case closeTerminal
+    case takeOver
 }
 
 public struct Request: Codable, Sendable {
@@ -75,6 +90,17 @@ public struct Request: Codable, Sendable {
     /// Answers by question text; nil leaves the question unanswered.
     public var answers: QuestionAnswers?
     public var rule: FolderRule?
+    /// A run: the conductor's (`delegate`), a delegation's, or one to take over.
+    public var runID: String?
+    public var runIDs: [String]?
+    public var effort: Effort?
+    /// Seconds to wait.
+    public var timeout: Int?
+    public var terminalID: String?
+    /// Base64 bytes for `terminalInput`.
+    public var bytes: String?
+    public var cols: Int?
+    public var rows: Int?
 
     public init(op: Operation) { self.op = op }
 }
@@ -108,6 +134,13 @@ public struct Response: Codable, Sendable {
     public var rules: [FolderRule]?
     public var policy: FolderPolicyInfo?
     public var verdict: GuardCheck?
+    public var delegation: Delegation?
+    public var delegations: [Delegation]?
+    public var terminal: TerminalInfo?
+    public var terminals: [TerminalInfo]?
+    /// Base64 bytes from `terminalReplay`, with the number of the last chunk in `sequence`.
+    public var bytes: String?
+    public var sequence: Int?
 
     public init(kind: ResponseKind) { self.kind = kind }
 

@@ -5,6 +5,10 @@ import Foundation
 public final class MCPServer: @unchecked Sendable {
     /// Set by the engine when it launches an agent, so tools know which job they serve.
     private let jobID = ProcessInfo.processInfo.environment["KATUS_JOB_ID"].flatMap { $0.isEmpty ? nil : $0 }
+    /// The run these tools serve; delegations hang from it.
+    private let runID = ProcessInfo.processInfo.environment["KATUS_RUN_ID"].flatMap { $0.isEmpty ? nil : $0 }
+    /// Set for the conductor, which also gets the tools to delegate and open terminals.
+    private let orchestrates = ProcessInfo.processInfo.environment["KATUS_ORCHESTRATOR"] == "1"
     private let output = FileHandle.standardOutput
     private let writeLock = NSLock()
 
@@ -47,7 +51,7 @@ public final class MCPServer: @unchecked Sendable {
         case "ping":
             return reply(.object([:]))
         case "tools/list":
-            return reply(.object(["tools": .array(Self.tools)]))
+            return reply(.object(["tools": .array(Self.tools + (orchestrates ? Self.orchestratorTools : []))]))
         case "tools/call":
             let name = message["params"]?["name"]?.string ?? ""
             let arguments = message["params"]?["arguments"] ?? .object([:])
@@ -113,7 +117,74 @@ public final class MCPServer: @unchecked Sendable {
         ]),
     ]
 
+    static let agentNames: JSONValue = .array(["codex", "claude", "agy", "local", "heavy", "openrouter"].map { .string($0) })
+
+    static let orchestratorTools: [JSONValue] = [
+        .object([
+            "name": .string("delegate"),
+            "description": .string("Start a subtask on another agent and return at once with its id. Leave agent out to let Katus pick the best one. The agent does not see this conversation: the task must be complete and self-contained. Code agents get their own copy of the repository on a new branch."),
+            "inputSchema": schema([
+                "task": .object(["type": .string("string"), "description": .string("Complete instructions for the agent.")]),
+                "agent": .object(["type": .string("string"), "enum": agentNames]),
+                "effort": .object(["type": .string("string"), "enum": .array(["low", "medium", "high"].map { .string($0) }),
+                                   "description": .string("Picks the model: low for simple work, high for hard problems.")]),
+                "title": .object(["type": .string("string"), "description": .string("A few words naming the subtask.")]),
+                "wait": .object(["type": .string("boolean"), "description": .string("Wait for the result before returning.")]),
+            ], required: ["task"]),
+        ]),
+        .object([
+            "name": .string("wait_for"),
+            "description": .string("Wait until delegated agents finish and get their replies, branches and changes. Without ids, waits for every agent of this job."),
+            "inputSchema": schema([
+                "ids": .object(["type": .string("array"), "items": .object(["type": .string("string")])]),
+                "timeout_seconds": .object(["type": .string("integer"), "description": .string("Default 600.")]),
+            ], required: []),
+        ]),
+        .object([
+            "name": .string("list_agents"),
+            "description": .string("The agents this job delegated to, with their state, and its terminals."),
+            "inputSchema": schema([:], required: []),
+        ]),
+        .object([
+            "name": .string("message_agent"),
+            "description": .string("Send a message to a delegated agent: a correction while it works, or a follow-up once it finished (it continues in the same session)."),
+            "inputSchema": schema(["id": .object(["type": .string("string")]), "text": .object(["type": .string("string")])],
+                                  required: ["id", "text"]),
+        ]),
+        .object([
+            "name": .string("stop_agent"),
+            "description": .string("Stop a delegated agent."),
+            "inputSchema": schema(["id": .object(["type": .string("string")])], required: ["id"]),
+        ]),
+        .object([
+            "name": .string("open_terminal"),
+            "description": .string("Run a long-lived command (dev server, watcher, tail) in a terminal the user can see. Returns its id."),
+            "inputSchema": schema(["command": .object(["type": .string("string")]), "title": .object(["type": .string("string")])],
+                                  required: ["command"]),
+        ]),
+        .object([
+            "name": .string("read_terminal"),
+            "description": .string("The last lines a terminal shows, and whether its command is still running."),
+            "inputSchema": schema(["id": .object(["type": .string("string")]),
+                                   "lines": .object(["type": .string("integer"), "description": .string("Default 60.")])],
+                                  required: ["id"]),
+        ]),
+        .object([
+            "name": .string("write_terminal"),
+            "description": .string("Type into a terminal; a newline is added unless enter is false."),
+            "inputSchema": schema(["id": .object(["type": .string("string")]), "text": .object(["type": .string("string")]),
+                                   "enter": .object(["type": .string("boolean")])],
+                                  required: ["id", "text"]),
+        ]),
+        .object([
+            "name": .string("stop_terminal"),
+            "description": .string("Stop a terminal's command."),
+            "inputSchema": schema(["id": .object(["type": .string("string")])], required: ["id"]),
+        ]),
+    ]
+
     private func call(_ name: String, _ arguments: JSONValue) async throws -> String {
+        if orchestrates, let text = try await orchestrate(name, arguments) { return text }
         switch name {
         case "memory_search":
             guard let query = arguments["query"]?.string, !query.isEmpty else { throw KatusError("query is required") }
@@ -177,6 +248,106 @@ public final class MCPServer: @unchecked Sendable {
         }
     }
 
+    /// The conductor's tools; nil for any other name.
+    private func orchestrate(_ name: String, _ arguments: JSONValue) async throws -> String? {
+        guard let jobID else { throw KatusError("This agent is not running inside a Katus job.") }
+        switch name {
+        case "delegate":
+            guard let task = arguments["task"]?.string, !task.isEmpty else { throw KatusError("task is required") }
+            var request = Request(op: .delegate)
+            request.jobID = jobID
+            request.runID = runID
+            request.text = task
+            request.title = arguments["title"]?.string
+            request.destination = arguments["agent"]?.string.flatMap(Destination.init(alias:))
+            request.effort = arguments["effort"]?.string.flatMap(Effort.init(rawValue:))
+            guard let delegation = try await engine(request).delegation else { throw KatusError("the delegation did not start") }
+            guard arguments["wait"]?.bool == true else {
+                return "Started \(delegation.id) on \(delegation.destination.rawValue)" + (delegation.branch.map { ", branch \($0)" } ?? "")
+                    + ". Use wait_for to get its result."
+            }
+            return try await waitFor(jobID, ids: [delegation.id], timeout: 1800)
+
+        case "wait_for":
+            let ids = arguments["ids"]?.array?.compactMap(\.string) ?? []
+            return try await waitFor(jobID, ids: ids, timeout: arguments["timeout_seconds"]?.int ?? 600)
+
+        case "list_agents":
+            var request = Request(op: .delegations)
+            request.jobID = jobID
+            let delegations = try await engine(request).delegations ?? []
+            var terminals = Request(op: .terminals)
+            terminals.jobID = jobID
+            let open = try await engine(terminals).terminals ?? []
+            var lines = delegations.map { "\($0.id) · \($0.destination.rawValue) · \($0.state.rawValue) · \($0.title)" }
+            lines += open.map { "terminal \($0.id) · \($0.running ? "running" : "exited \($0.exitCode ?? 0)") · \($0.command)" }
+            return lines.isEmpty ? "No agents or terminals yet." : lines.joined(separator: "\n")
+
+        case "message_agent":
+            guard let id = arguments["id"]?.string, let text = arguments["text"]?.string else { throw KatusError("id and text are required") }
+            var request = Request(op: .messageDelegation)
+            request.runID = id
+            request.text = text
+            _ = try await engine(request)
+            return "Sent to \(id)."
+
+        case "stop_agent":
+            guard let id = arguments["id"]?.string else { throw KatusError("id is required") }
+            var request = Request(op: .stopDelegation)
+            request.runID = id
+            _ = try await engine(request)
+            return "Stopping \(id)."
+
+        case "open_terminal":
+            guard let command = arguments["command"]?.string, !command.isEmpty else { throw KatusError("command is required") }
+            var request = Request(op: .openTerminal)
+            request.jobID = jobID
+            request.text = command
+            request.title = arguments["title"]?.string
+            guard let terminal = try await engine(request).terminal else { throw KatusError("the terminal did not open") }
+            return "Opened terminal \(terminal.id) in \(terminal.cwd)."
+
+        case "read_terminal":
+            guard let id = arguments["id"]?.string else { throw KatusError("id is required") }
+            var request = Request(op: .terminalText)
+            request.terminalID = id
+            request.limit = arguments["lines"]?.int ?? 60
+            let response = try await engine(request)
+            let state = response.terminal.map { $0.running ? "running" : "exited with \($0.exitCode ?? 0)" } ?? "unknown"
+            return "Terminal \(id) is \(state).\n\n" + (response.text ?? "")
+
+        case "write_terminal":
+            guard let id = arguments["id"]?.string, let text = arguments["text"]?.string else { throw KatusError("id and text are required") }
+            var request = Request(op: .terminalInput)
+            request.terminalID = id
+            request.bytes = Data((text + (arguments["enter"]?.bool == false ? "" : "\r")).utf8).base64EncodedString()
+            _ = try await engine(request)
+            return "Typed into \(id)."
+
+        case "stop_terminal":
+            guard let id = arguments["id"]?.string else { throw KatusError("id is required") }
+            var request = Request(op: .closeTerminal)
+            request.terminalID = id
+            _ = try await engine(request)
+            return "Stopping terminal \(id)."
+
+        default:
+            return nil
+        }
+    }
+
+    private func waitFor(_ jobID: String, ids: [String], timeout: Int) async throws -> String {
+        var request = Request(op: .waitDelegations)
+        request.jobID = jobID
+        request.runIDs = ids
+        request.timeout = timeout
+        let delegations = try await engine(request).delegations ?? []
+        guard !delegations.isEmpty else { return "No delegated agents." }
+        let running = delegations.filter { $0.state == .running }.count
+        let summary = running > 0 ? "\(running) still running after \(timeout) s.\n\n" : ""
+        return summary + delegations.map(\.report).joined(separator: "\n\n---\n\n")
+    }
+
     private func engine(_ request: Request) async throws -> Response {
         let client = try EngineClient()
         defer { client.close() }
@@ -188,7 +359,7 @@ public final class MCPServer: @unchecked Sendable {
         var pending: String?
         for event in events {
             if event.kind == .input { pending = event.text }
-            if event.kind == .reply, let input = pending {
+            if event.kind == .reply, event.data?["delegated"]?.bool != true, let input = pending {
                 turns.append(Turn(input: input, reply: event.text ?? "", destination: event.destination))
                 pending = nil
             }

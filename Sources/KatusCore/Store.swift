@@ -198,7 +198,7 @@ public final class Store: Sendable {
         for e in try events(of: jobID) {
             switch e.kind {
             case .input: pending = e.text
-            case .reply:
+            case .reply where e.data?["delegated"]?.bool != true:
                 if let input = pending {
                     turns.append(Turn(input: input, reply: e.text ?? "", destination: e.destination))
                     pending = nil

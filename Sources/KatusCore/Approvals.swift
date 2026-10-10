@@ -11,6 +11,8 @@ public struct Approval: Codable, Sendable, Equatable, Identifiable {
     public var detail: String
     public var reason: String?
     public var createdAt: Date
+    /// The run that asked, when several agents work on the job.
+    public var run: String?
 
     public init(jobID: String, destination: Destination, tool: String, detail: String, reason: String? = nil) {
         self.id = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
@@ -35,6 +37,7 @@ extension Approval {
         self.detail = event.text ?? ""
         self.reason = event.data?["reason"]?.string
         self.createdAt = event.ts
+        self.run = event.data?["run"]?.string
     }
 }
 
