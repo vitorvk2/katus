@@ -6,7 +6,8 @@ import SwiftUI
 struct JobDetail: View {
     let jobID: String
     @Environment(AppModel.self) private var model
-    @State private var showInspector = true
+    /// Kept across jobs: each job gets a view of its own, which would otherwise open it again.
+    @AppStorage("showsInspector") private var showInspector = false
     /// How many chunks of a long timeline are drawn; "Show earlier" adds one.
     @State private var chunks = 1
 
