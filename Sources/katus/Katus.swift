@@ -10,7 +10,7 @@ struct Katus: AsyncParsableCommand {
         version: Engine.version,
         subcommands: [
             Ask.self, Jobs.self, Show.self, Cancel.self, Status.self, Decisions.self, Correct.self,
-            Approve.self, Deny.self, Changes.self, Merge.self, PullRequest.self, Discard.self,
+            Approve.self, Deny.self, Answer.self, Tell.self, Rules.self, GuardCommand.self, Changes.self, Merge.self, PullRequest.self, Discard.self,
             Memory.self, MCP.self, Daemon.self, Install.self, Uninstall.self,
         ],
         defaultSubcommand: Ask.self
@@ -189,6 +189,12 @@ struct Show: AsyncParsableCommand {
                 print("\(time) ? \(tool): \(clip(event.text ?? "")) (\(state))")
             case .changes:
                 print("\(time)   · " + Terminal.changesLine(event))
+            case .question:
+                print("\(time) ? \(clip(event.text ?? "")) (\(event.data?["state"]?.string ?? ""))")
+            case .guarded:
+                print("\(time)   · guard \(event.data?["decision"]?.string ?? ""): \(clip(event.text ?? ""))")
+            case .steer:
+                print("\(time)   > \(clip(event.text ?? ""))")
             case .usage, .session, .text, .status, .capsule, .run:
                 continue
             }

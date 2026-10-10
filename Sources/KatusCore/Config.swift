@@ -94,8 +94,8 @@ public struct Config: Codable, Sendable {
             embedding: "mlx-community--embeddinggemma-300m-8bit"
         ),
         routing: Routing(gatekeeperTokenLimit: 4000, minConfidence: 0.55),
-        claude: CLI(binary: "~/.local/bin/claude", arguments: ["--permission-mode", "acceptEdits"]),
-        codex: CLI(binary: "~/.local/bin/codex", arguments: ["--sandbox", "workspace-write"]),
+        claude: CLI(binary: "~/.local/bin/claude", arguments: []),
+        codex: CLI(binary: "~/.local/bin/codex", arguments: []),
         agy: CLI(binary: "~/.local/bin/agy", arguments: ["--sandbox", "--dangerously-skip-permissions"]),
         memory: Memory(
             vault: Vault(name: "Notes", path: "~/Library/Mobile Documents/com~apple~CloudDocs/Obsidian/Notes",
@@ -124,7 +124,11 @@ public struct Config: Codable, Sendable {
             throw KatusError("invalid config.json at \(url.path)")
         }
         let merged = try JSONEncoder().encode(base.merging(user))
-        return try JSONDecoder().decode(Config.self, from: merged)
+        var config = try JSONDecoder().decode(Config.self, from: merged)
+        // Files written by older versions hold the old defaults; they meant "whatever Katus uses".
+        if config.codex.arguments == ["--sandbox", "workspace-write"] { config.codex.arguments = [] }
+        if config.claude.arguments == ["--permission-mode", "acceptEdits"] { config.claude.arguments = [] }
+        return config
     }
 
     public func binaryPath(_ cli: CLI) -> String { Paths.expand(cli.binary) }

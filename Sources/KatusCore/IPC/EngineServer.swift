@@ -157,13 +157,6 @@ public final class EngineServer: @unchecked Sendable {
             r.text = try await engine.transcribe(wav: wav)
             try connection.send(r)
 
-        case .askApproval:
-            guard let jobID = request.jobID, let tool = request.title else { throw KatusError("askApproval needs jobID and title") }
-            var r = Response(kind: .ok)
-            r.answer = await engine.askApproval(jobID: jobID, destination: request.destination ?? .claude, tool: tool,
-                                                detail: request.content ?? "", reason: request.text)
-            try connection.send(r)
-
         case .approvals:
             var r = Response(kind: .ok)
             r.approvals = await engine.pendingApprovals()
@@ -193,6 +186,52 @@ public final class EngineServer: @unchecked Sendable {
         case .discard:
             try await engine.discard(try resolve(request.jobID))
             try connection.send(Response(kind: .ok))
+
+        case .questions:
+            var r = Response(kind: .ok)
+            r.questions = await engine.pendingQuestions()
+            try connection.send(r)
+
+        case .answerQuestion:
+            guard let id = request.questionID else { throw KatusError("answerQuestion needs questionID") }
+            guard await engine.answerQuestion(id, answers: request.answers) else {
+                throw KatusError("That question was already answered.")
+            }
+            try connection.send(Response(kind: .ok))
+
+        case .steer:
+            guard let text = request.text, !text.isEmpty else { throw KatusError("steer needs text") }
+            guard await engine.steer(try resolve(request.jobID), text: text) else {
+                throw KatusError("No agent is working on that job right now. Send it as a new message instead.")
+            }
+            try connection.send(Response(kind: .ok))
+
+        case .folderRules:
+            var r = Response(kind: .ok)
+            r.rules = try await engine.folderRules()
+            try connection.send(r)
+
+        case .saveFolderRule:
+            guard let rule = request.rule else { throw KatusError("saveFolderRule needs rule") }
+            try await engine.save(rule)
+            var r = Response(kind: .ok)
+            r.rules = try await engine.folderRules()
+            try connection.send(r)
+
+        case .folderPolicy:
+            guard let path = request.path else { throw KatusError("folderPolicy needs path") }
+            let policy = try await engine.folderPolicy(path)
+            var r = Response(kind: .ok)
+            r.policy = FolderPolicyInfo(level: policy.level, notes: policy.notes,
+                                        instructionFiles: FolderPolicy.instructionFiles(for: path))
+            try connection.send(r)
+
+        case .guardCheck:
+            guard let path = request.path, let command = request.text else { throw KatusError("guardCheck needs path and text") }
+            let verdict = await engine.check(command: command, in: path, request: request.content ?? "")
+            var r = Response(kind: .ok)
+            r.verdict = GuardCheck(decision: verdict.decision, reason: verdict.reason, source: verdict.source)
+            try connection.send(r)
 
         case .subscribe:
             let (token, stream) = await engine.hub.subscribe(jobID: request.jobID)

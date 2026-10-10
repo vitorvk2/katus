@@ -80,7 +80,13 @@ public actor Engine {
     private let startedAt = Date()
     private var runs: [String: Task<Void, Never>] = [:]
     private let worktrees: Worktrees
-    private let approvals = ApprovalBroker()
+    private let approvals = Waitlist<Approval, ApprovalAnswer>()
+    private let questions = Waitlist<UserQuestion, QuestionAnswers?>()
+    /// Jobs where the user chose "allow all": the guard lets everything through.
+    private var trustedJobs: Set<String> = []
+    private let toolGuard: Guard
+    /// The running agent of each job, for messages sent while it works.
+    private var inboxes: [String: AgentInbox] = [:]
 
     public init(config: Config, store: Store) throws {
         guard let omlxURL = URL(string: config.omlx.url), let openRouterURL = URL(string: config.openrouterURL) else {
@@ -106,6 +112,7 @@ public actor Engine {
         self.capsules = CapsuleWriter(client: omlx, model: config.models.local)
         self.limiter = Limiter(config.maxConcurrentAgents)
         self.worktrees = Worktrees(root: config.worktreeRoot)
+        self.toolGuard = Guard(classifier: GuardClassifier(client: omlx, gemma: config.models.gatekeeper))
         self.memory = try MemoryService(config: config.memory, store: store, indexPath: Paths.base.appending(path: "memory.sqlite"),
                                         client: omlx, embeddingModel: config.models.embedding, writerModel: config.models.local)
     }
@@ -233,8 +240,11 @@ public actor Engine {
     public func cancel(_ jobID: String) async -> Bool {
         guard let run = runs[jobID] else { return false }
         run.cancel()
-        for approval in await approvals.expireAll(jobID: jobID) {
+        for approval in await approvals.expireAll(jobID: jobID, with: .expired) {
             await recordApproval(approval, state: ApprovalAnswer.expired.rawValue)
+        }
+        for question in await questions.expireAll(jobID: jobID, with: nil) {
+            await recordQuestion(question, answers: nil)
         }
         return true
     }
@@ -380,18 +390,21 @@ public actor Engine {
         // Claude's permission requests come back through the same server.
         var tools: KatusTools?
         if destination == .claude || destination == .codex, let binary = katusBinary {
-            tools = KatusTools(binary: binary, jobID: jobID, askPermission: destination == .claude)
+            tools = KatusTools(binary: binary, jobID: jobID)
             system += "\n\n" + Self.memoryInstructions
         }
         if let worktree = job.worktree, destination.isCLI {
             system += "\n\n" + Self.worktreeInstructions(worktree)
         }
         let resolvedModel = model ?? config.model(for: destination)
-        let approve: Approver = { tool, detail, reason in
-            await self.askApproval(jobID: jobID, destination: destination, tool: tool, detail: detail, reason: reason)
-        }
+        let review: ToolReviewer = { call in await self.review(call, jobID: jobID, destination: destination) }
+        let ask: QuestionAsker = { items in await self.askUser(jobID: jobID, destination: destination, items: items) }
+        let inbox = AgentInbox()
+        inboxes[jobID] = inbox
+        defer { if inboxes[jobID] === inbox { inboxes[jobID] = nil } }
         let request = AgentRequest(prompt: prompt, system: system, cwd: try workingDirectory(job), session: session,
-                                   model: resolvedModel, history: history, tools: tools, approve: approve)
+                                   model: resolvedModel, history: history, tools: tools,
+                                   review: review, ask: ask, inbox: inbox)
         let run = Job.newID()
         do {
             let result = try await tracked(run, jobID: jobID, destination: destination, role: role, parent: parent,
@@ -579,20 +592,74 @@ public actor Engine {
                                   continuing: true, resume: session ?? nil, parent: conductorRun, role: .delegate)
     }
 
+    // MARK: Guard
+
+    /// Every tool call that changes something comes here first. Routine work passes at once;
+    /// what the guard finds worth asking waits for the user.
+    func review(_ call: ToolCall, jobID: String, destination: Destination) async -> ToolVerdict {
+        if trustedJobs.contains(jobID) { return .allowed }
+        guard let job = try? store.job(jobID) else { return .allowed }
+        let verdict = await toolGuard.review(call, context: guardContext(job), preferred: agentSettings.activeGatekeeper,
+                                             gemmaAllowed: localModelsOn)
+        switch verdict.decision {
+        case .allow:
+            if verdict.source == .classifier { await recordGuard(call, verdict, jobID: jobID, destination: destination) }
+            return .allowed
+        case .ask:
+            let answer = await askApproval(jobID: jobID, destination: destination, tool: call.tool, detail: call.detail,
+                                           reason: verdict.reason)
+            if answer.allows { return .allowed }
+            return .denied(answer == .expired ? "Nobody answered in time, so this did not run." : "The user said no to this.")
+        }
+    }
+
+    func guardContext(_ job: Job) -> GuardContext {
+        let request = (try? store.events(of: job.id))?.last { $0.kind == .input }?.text ?? ""
+        let workdir = (try? workingDirectory(job))?.path ?? job.cwd ?? Paths.jobFolder(job.id).path
+        let policy = FolderPolicy.resolve((try? store.folderRules()) ?? [], folder: job.cwd)
+        return GuardContext(request: request, folder: job.worktree != nil ? job.cwd : nil, workdir: workdir, policy: policy)
+    }
+
+    private func recordGuard(_ call: ToolCall, _ verdict: GuardVerdict, jobID: String, destination: Destination) async {
+        await record(Event(jobID: jobID, kind: .guarded, destination: destination, text: call.detail, data: .object([
+            "tool": .string(call.tool),
+            "decision": .string(verdict.decision.rawValue),
+            "source": .string(verdict.source.rawValue),
+            "reason": .string(verdict.reason),
+        ])))
+    }
+
+    /// What the guard would decide for a shell command run in a folder, as if the user had asked for `request`.
+    public func check(command: String, in folder: String, request: String) async -> GuardVerdict {
+        let policy = FolderPolicy.resolve((try? store.folderRules()) ?? [], folder: folder)
+        let context = GuardContext(request: request, folder: folder, workdir: FolderPolicy.normalize(folder), policy: policy)
+        let call = ToolCall(tool: "shell", detail: command, input: .object(["command": .string(command)]))
+        return await toolGuard.review(call, context: context, preferred: agentSettings.activeGatekeeper, gemmaAllowed: localModelsOn)
+    }
+
+    public func folderRules() throws -> [FolderRule] {
+        try store.folderRules()
+    }
+
+    public func save(_ rule: FolderRule) throws {
+        try store.save(rule)
+    }
+
+    /// The rules in force for a folder, as the guard would see them.
+    public func folderPolicy(_ folder: String) throws -> FolderPolicy {
+        FolderPolicy.resolve(try store.folderRules(), folder: folder)
+    }
+
     // MARK: Approvals
 
     /// Asks the user whether an agent may go ahead, and waits for the answer.
     public func askApproval(jobID: String, destination: Destination, tool: String, detail: String,
                             reason: String?) async -> ApprovalAnswer {
-        if await approvals.isTrusted(jobID) { return .allow }
+        if trustedJobs.contains(jobID) { return .allow }
         let approval = Approval(jobID: jobID, destination: destination, tool: tool, detail: detail, reason: reason)
         await approvals.open(approval)
         await recordApproval(approval, state: "pending")
-        let minutes = config.approvalMinutes
-        let timer = Task {
-            try await Task.sleep(for: .seconds(minutes * 60))
-            await self.answerApproval(approval.id, with: .expired)
-        }
+        let timer = expire(after: config.approvalMinutes) { await $0.answerApproval(approval.id, with: .expired) }
         let answer = await approvals.wait(approval.id)
         timer.cancel()
         return answer
@@ -602,12 +669,66 @@ public actor Engine {
     @discardableResult
     public func answerApproval(_ id: String, with answer: ApprovalAnswer) async -> Bool {
         guard let approval = await approvals.answer(id, with: answer) else { return false }
+        if answer == .allowJob { trustedJobs.insert(approval.jobID) }
         await recordApproval(approval, state: answer.rawValue)
         return true
     }
 
     public func pendingApprovals() async -> [Approval] {
         await approvals.pending
+    }
+
+    private func expire(after minutes: Int, _ action: @escaping @Sendable (Engine) async -> Void) -> Task<Void, Error> {
+        Task {
+            try await Task.sleep(for: .seconds(minutes * 60))
+            await action(self)
+        }
+    }
+
+    // MARK: Questions
+
+    /// Puts an agent's questions to the user and waits for the answers; nil when nobody answered.
+    public func askUser(jobID: String, destination: Destination, items: [QuestionItem]) async -> QuestionAnswers? {
+        guard !items.isEmpty else { return [:] }
+        let question = UserQuestion(jobID: jobID, destination: destination, items: items)
+        await questions.open(question)
+        await recordQuestion(question, answers: nil, pending: true)
+        let timer = expire(after: config.approvalMinutes) { await $0.answerQuestion(question.id, answers: nil) }
+        let answers = await questions.wait(question.id)
+        timer.cancel()
+        return answers
+    }
+
+    /// Nil answers expire the question. Returns false when it was no longer waiting.
+    @discardableResult
+    public func answerQuestion(_ id: String, answers: QuestionAnswers?) async -> Bool {
+        guard let question = await questions.answer(id, with: answers) else { return false }
+        await recordQuestion(question, answers: answers)
+        return true
+    }
+
+    public func pendingQuestions() async -> [UserQuestion] {
+        await questions.pending
+    }
+
+    private func recordQuestion(_ question: UserQuestion, answers: QuestionAnswers?, pending: Bool = false) async {
+        var data: [String: JSONValue] = [
+            "question": .string(question.id),
+            "state": .string(pending ? "pending" : answers == nil ? "expired" : "answered"),
+        ]
+        if let items = try? JSONEncoder().encode(question.items), let json = JSONValue.parse(items) { data["items"] = json }
+        if let answers { data["answers"] = .object(answers.mapValues { .string($0) }) }
+        await record(Event(jobID: question.jobID, kind: .question, destination: question.destination,
+                           text: question.items.first?.question, data: .object(data)))
+    }
+
+    // MARK: Steering
+
+    /// Sends a message to the agent working on the job right now. False when none is running.
+    public func steer(_ jobID: String, text: String) async -> Bool {
+        guard let inbox = inboxes[jobID], inbox.post(text) else { return false }
+        await record(Event(jobID: jobID, kind: .steer, text: text))
+        return true
     }
 
     private func recordApproval(_ approval: Approval, state: String) async {

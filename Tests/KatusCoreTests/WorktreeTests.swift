@@ -94,51 +94,48 @@ import Testing
 
 @Suite struct ApprovalTests {
     @Test func anAnswerBeforeTheWaitIsKept() async {
-        let broker = ApprovalBroker()
+        let list = Waitlist<Approval, ApprovalAnswer>()
         let approval = Approval(jobID: "j1", destination: .codex, tool: "shell", detail: "npm test")
-        await broker.open(approval)
-        #expect(await broker.answer(approval.id, with: .allow) != nil)
-        #expect(await broker.wait(approval.id) == .allow)
-        #expect(await broker.pending.isEmpty)
+        await list.open(approval)
+        #expect(await list.answer(approval.id, with: .allow) != nil)
+        #expect(await list.wait(approval.id) == .allow)
+        #expect(await list.pending.isEmpty)
     }
 
-    @Test func allowingTheJobTrustsItsLaterRequests() async {
-        let broker = ApprovalBroker()
-        let approval = Approval(jobID: "j2", destination: .claude, tool: "Bash", detail: "go test ./...")
-        await broker.open(approval)
-        async let answer = broker.wait(approval.id)
+    @Test func aWaitingAgentGetsTheAnswer() async {
+        let list = Waitlist<UserQuestion, QuestionAnswers?>()
+        let question = UserQuestion(jobID: "j2", destination: .claude, items: [QuestionItem(question: "Cor?", options: [.init(label: "Azul")])])
+        await list.open(question)
+        async let answer = list.wait(question.id)
         try? await Task.sleep(for: .milliseconds(20))
-        await broker.answer(approval.id, with: .allowJob)
-        #expect(await answer == .allowJob)
-        #expect(await broker.isTrusted("j2"))
-        #expect(!(await broker.isTrusted("j3")))
+        await list.answer(question.id, with: ["Cor?": "Azul"])
+        #expect(await answer == ["Cor?": "Azul"])
     }
 
     @Test func stoppingAJobExpiresItsRequests() async {
-        let broker = ApprovalBroker()
+        let list = Waitlist<Approval, ApprovalAnswer>()
         let mine = Approval(jobID: "j4", destination: .claude, tool: "Bash", detail: "rm -rf build")
         let other = Approval(jobID: "j5", destination: .claude, tool: "Bash", detail: "ls")
-        await broker.open(mine)
-        await broker.open(other)
-        #expect(await broker.expireAll(jobID: "j4").map(\.id) == [mine.id])
-        #expect(await broker.wait(mine.id) == .expired)
-        #expect(await broker.pending.map(\.id) == [other.id])
+        await list.open(mine)
+        await list.open(other)
+        #expect(await list.expireAll(jobID: "j4", with: .expired).map(\.id) == [mine.id])
+        #expect(await list.wait(mine.id) == .expired)
+        #expect(await list.pending.map(\.id) == [other.id])
     }
 
-    @Test func permissionRepliesFollowClaudeCodesFormat() {
-        let input: JSONValue = .object(["command": .string("ls")])
-        let allow = JSONValue.parse(MCPServer.permissionReply(allow: true, input: input, message: ""))
-        #expect(allow?["behavior"]?.string == "allow")
-        #expect(allow?["updatedInput"]?["command"]?.string == "ls")
-        let deny = JSONValue.parse(MCPServer.permissionReply(allow: false, input: input, message: "no"))
-        #expect(deny?["behavior"]?.string == "deny")
-        #expect(deny?["message"]?.string == "no")
+    @Test func questionsRoundTripThroughTheirEvent() throws {
+        let items = [QuestionItem(question: "Qual cor?", header: "Cor", options: [.init(label: "Azul", description: "frio")])]
+        let raw = try JSONEncoder().encode(items)
+        let event = Event(jobID: "j6", kind: .question, destination: .claude, text: "Qual cor?", data: .object([
+            "question": .string("q1"), "state": .string("pending"), "items": try #require(JSONValue.parse(raw)),
+        ]))
+        let question = try #require(UserQuestion(event: event))
+        #expect(question.items == items && question.id == "q1")
     }
 
-    @Test func claudeAsksThroughKatusOnlyWhenToldTo() {
-        let tools = KatusTools(binary: "/bin/katus", jobID: "j6", askPermission: true)
-        let config = JSONValue.parse(tools.claudeConfig)
-        #expect(config?["mcpServers"]?["katus"]?["env"]?["KATUS_PERMISSION_TOOL"]?.string == "1")
-        #expect(KatusTools(binary: "/bin/katus", jobID: "j6").environment["KATUS_PERMISSION_TOOL"] == nil)
+    @Test func askUserQuestionInputIsRead() throws {
+        let input = try #require(JSONValue.parse(#"{"questions":[{"question":"Which color?","header":"Color","options":[{"label":"Red","description":"warm"},{"label":"Blue"}],"multiSelect":false}]}"#))
+        let items = QuestionItem.parse(input)
+        #expect(items.count == 1 && items[0].options.map(\.label) == ["Red", "Blue"])
     }
 }

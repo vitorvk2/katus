@@ -1,21 +1,45 @@
 import Foundation
 
-/// Claude Code in print mode (`claude -p`), streaming JSON events.
+/// Claude Code driven the way its SDKs drive it: JSON messages both ways over stdio.
+/// It skips its own permission prompts; tool calls that change something go to the Katus
+/// guard as a PreToolUse hook, AskUserQuestion reaches the user, and messages posted to the
+/// run's inbox steer it while it works.
 public struct ClaudeAgent: Agent {
     public let destination: Destination = .claude
     let binary: String
     let extraArguments: [String]
 
-    /// Milliseconds a katus tool call may take; the engine expires approvals well before this.
+    /// Milliseconds a katus tool call may take: `wait` for delegated agents can run long.
     static let toolTimeout = 2 * 60 * 60 * 1000
+    /// Seconds Claude waits on the guard; an unanswered approval expires well before this.
+    static let hookTimeout = 2 * 60 * 60
+    /// Tools the guard sees. Reading tools never change anything and are left out.
+    static let guardedTools = "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|mcp__.*"
 
     public init(binary: String, extraArguments: [String]) {
         self.binary = binary
-        self.extraArguments = extraArguments
+        self.extraArguments = Self.withoutPermissionFlags(extraArguments)
     }
 
-    public func run(_ request: AgentRequest) -> AsyncThrowingStream<AgentEvent, Error> {
-        var args = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+    /// Permissions are the guard's job now, so permission flags from older configs are dropped.
+    static func withoutPermissionFlags(_ arguments: [String]) -> [String] {
+        var kept: [String] = []
+        var index = 0
+        while index < arguments.count {
+            switch arguments[index] {
+            case "--permission-mode", "--permission-prompt-tool": index += 2
+            case "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions": index += 1
+            default:
+                kept.append(arguments[index])
+                index += 1
+            }
+        }
+        return kept
+    }
+
+    func arguments(for request: AgentRequest) -> [String] {
+        var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                    "--include-partial-messages", "--permission-prompt-tool", "stdio"]
         if let model = request.model { args += ["--model", model] }
         if let session = request.session { args += ["--resume", session] }
         if let system = request.system, !system.isEmpty { args += ["--append-system-prompt", system] }
@@ -23,18 +47,173 @@ public struct ClaudeAgent: Agent {
         if request.noTools {
             args += ["--tools", ""]
         } else {
-            args += extraArguments
-            if let tools = request.tools {
-                // The memory tools are allowed up front; anything else that needs permission
-                // goes through the katus permission tool, which waits for the user's answer.
-                args += ["--mcp-config", tools.claudeConfig, "--allowedTools", "mcp__katus"]
-                if tools.askPermission { args += ["--permission-prompt-tool", KatusTools.permissionTool] }
+            args += ["--dangerously-skip-permissions"] + extraArguments
+            if let tools = request.tools { args += ["--mcp-config", tools.claudeConfig] }
+        }
+        return args
+    }
+
+    public func run(_ request: AgentRequest) -> AsyncThrowingStream<AgentEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let process: DuplexProcess
+            do {
+                var env = SystemEnv.forChildren()
+                env["MCP_TOOL_TIMEOUT"] = String(Self.toolTimeout)
+                process = try DuplexProcess(executable: binary, arguments: arguments(for: request), cwd: request.cwd, environment: env)
+            } catch {
+                continuation.finish(throwing: error)
+                return
+            }
+            let channel = ClaudeChannel(process)
+            let task = Task {
+                do {
+                    try channel.start(guarded: request.review != nil, prompt: request.prompt)
+                    request.inbox?.attach { channel.post($0) }
+                    defer { request.inbox?.detach() }
+                    var parser = ClaudeParser()
+                    for try await line in process.lines {
+                        guard let json = JSONValue.parse(line) else { continue }
+                        switch json["type"]?.string {
+                        case "control_request":
+                            Task { await Self.answer(json, channel: channel, request: request) }
+                        case "control_response", "control_cancel_request":
+                            continue
+                        default:
+                            for event in try parser.parse(line) { continuation.yield(event) }
+                            if json["type"]?.string == "result" { channel.turnEnded() }
+                        }
+                    }
+                    for event in try parser.finish() { continuation.yield(event) }
+                    continuation.finish()
+                } catch let failure as ProcessFailure {
+                    continuation.finish(throwing: AgentError(message: failure.localizedDescription,
+                                                             rateLimited: AgentError.looksLikeRateLimit(failure.stderr)))
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+                channel.stop()
             }
         }
-        // The prompt goes through stdin so large inputs never hit the argv limit.
-        // An unanswered permission request keeps the tool call open, so its timeout is raised.
-        return runCLI(executable: binary, arguments: args, cwd: request.cwd, stdin: Data(request.prompt.utf8),
-                      environment: ["MCP_TOOL_TIMEOUT": String(Self.toolTimeout)], parser: ClaudeParser())
+    }
+
+    /// Answers what Claude asks the host: the guard's verdict on a tool call, or the user's
+    /// answers to AskUserQuestion. Each runs on its own, so a pending answer never blocks the stream.
+    static func answer(_ message: JSONValue, channel: ClaudeChannel, request: AgentRequest) async {
+        guard let id = message["request_id"]?.string, let body = message["request"] else { return }
+        let response: JSONValue
+        switch body["subtype"]?.string {
+        case "can_use_tool":
+            let tool = body["tool_name"]?.string ?? "tool"
+            let input = body["input"] ?? .object([:])
+            if tool == "AskUserQuestion" {
+                let items = QuestionItem.parse(input)
+                if let answers = await request.ask?(items) {
+                    var updated = input.object ?? [:]
+                    updated["answers"] = .object(answers.mapValues { .string($0) })
+                    response = .object(["behavior": .string("allow"), "updatedInput": .object(updated)])
+                } else {
+                    response = .object(["behavior": .string("deny"), "message": .string("The user did not answer the question.")])
+                }
+            } else {
+                let verdict = await request.review?(ToolCall(tool: tool, detail: describeRequest(input), input: input)) ?? .allowed
+                response = verdict.allow
+                    ? .object(["behavior": .string("allow"), "updatedInput": input])
+                    : .object(["behavior": .string("deny"), "message": .string(verdict.reason ?? "The user refused this.")])
+            }
+        case "hook_callback":
+            let input = body["input"]
+            let tool = input?["tool_name"]?.string ?? "tool"
+            let toolInput = input?["tool_input"] ?? .object([:])
+            let verdict = await request.review?(ToolCall(tool: tool, detail: describeRequest(toolInput), input: toolInput)) ?? .allowed
+            var output: [String: JSONValue] = [
+                "hookEventName": .string("PreToolUse"),
+                "permissionDecision": .string(verdict.allow ? "allow" : "deny"),
+            ]
+            if let reason = verdict.reason { output["permissionDecisionReason"] = .string(reason) }
+            response = .object(["hookSpecificOutput": .object(output)])
+        default:
+            response = .object([:])
+        }
+        channel.respond(id, response)
+    }
+}
+
+/// The host side of Claude Code's stdio control protocol. Turns are counted so the input is
+/// closed (and the process ends) only after the last message posted has been answered.
+final class ClaudeChannel: @unchecked Sendable {
+    private let process: DuplexProcess
+    private let lock = NSLock()
+    private var sent = 0
+    private var answered = 0
+    private var closed = false
+
+    init(_ process: DuplexProcess) {
+        self.process = process
+    }
+
+    func start(guarded: Bool, prompt: String) throws {
+        var initialize: [String: JSONValue] = ["subtype": .string("initialize")]
+        if guarded {
+            initialize["hooks"] = .object(["PreToolUse": .array([.object([
+                "matcher": .string(ClaudeAgent.guardedTools),
+                "hookCallbackIds": .array([.string("katus-guard")]),
+                "timeout": .number(Double(ClaudeAgent.hookTimeout)),
+            ])])])
+        }
+        try send(["type": .string("control_request"), "request_id": .string("initialize"), "request": .object(initialize)])
+        try lock.withLock {
+            sent += 1
+            try sendUser(prompt)
+        }
+    }
+
+    /// A message for the running agent. False once the run has ended.
+    func post(_ text: String) -> Bool {
+        lock.withLock {
+            guard !closed else { return false }
+            guard (try? sendUser(text)) != nil else { return false }
+            sent += 1
+            return true
+        }
+    }
+
+    func turnEnded() {
+        let finished = lock.withLock { () -> Bool in
+            answered += 1
+            guard answered >= sent, !closed else { return false }
+            closed = true
+            return true
+        }
+        if finished { process.shutdown() }
+    }
+
+    func respond(_ id: String, _ response: JSONValue) {
+        try? send(["type": .string("control_response"), "response": .object([
+            "subtype": .string("success"), "request_id": .string(id), "response": response,
+        ])])
+    }
+
+    /// Interrupts a turn still running, then lets the process go.
+    func stop() {
+        let running = lock.withLock { () -> Bool in
+            defer { closed = true }
+            return !closed
+        }
+        guard running else { return }
+        try? send(["type": .string("control_request"), "request_id": .string("interrupt"),
+                   "request": .object(["subtype": .string("interrupt")])])
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [process] in process.shutdown() }
+    }
+
+    private func sendUser(_ text: String) throws {
+        try send(["type": .string("user"), "message": .object(["role": .string("user"), "content": .string(text)])])
+    }
+
+    private func send(_ message: [String: JSONValue]) throws {
+        try process.send(JSONValue.object(message).compactText)
     }
 }
 

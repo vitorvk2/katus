@@ -1,27 +1,18 @@
 import Foundation
 
-/// The katus MCP server, handed to CLI agents so they can reach the long-term memory
-/// and, for Claude, ask the user before doing what its permissions do not cover.
+/// The katus MCP server, handed to CLI agents so they can reach the long-term memory.
 public struct KatusTools: Sendable, Equatable {
     /// The katus executable (`katus mcp` serves the tools).
     public var binary: String
     public var jobID: String
-    /// Serves the permission prompt tool, so Claude's permission requests reach the app.
-    public var askPermission: Bool
 
-    /// Name Claude Code is given in `--permission-prompt-tool`.
-    public static let permissionTool = "mcp__katus__permission_prompt"
-
-    public init(binary: String, jobID: String, askPermission: Bool = false) {
+    public init(binary: String, jobID: String) {
         self.binary = binary
         self.jobID = jobID
-        self.askPermission = askPermission
     }
 
     var environment: [String: String] {
-        var env = ["KATUS_JOB_ID": jobID]
-        if askPermission { env["KATUS_PERMISSION_TOOL"] = "1" }
-        return env
+        ["KATUS_JOB_ID": jobID]
     }
 
     /// MCP config in the format Claude Code reads from `--mcp-config`.
@@ -46,8 +37,27 @@ public struct KatusTools: Sendable, Equatable {
     }
 }
 
-/// Asks the user whether an agent may do something; suspends until they answer.
-public typealias Approver = @Sendable (_ tool: String, _ detail: String, _ reason: String?) async -> ApprovalAnswer
+/// Takes messages for an agent while it runs, so the user (or the conductor) can steer it
+/// mid-turn. `post` returns false once the run can no longer take them.
+public final class AgentInbox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: ((String) -> Bool)?
+
+    public init() {}
+
+    public func post(_ text: String) -> Bool {
+        lock.withLock { handler?(text) ?? false }
+    }
+
+    /// Called by the agent adapter while it can take messages.
+    func attach(_ handler: @escaping (String) -> Bool) {
+        lock.withLock { self.handler = handler }
+    }
+
+    func detach() {
+        lock.withLock { handler = nil }
+    }
+}
 
 public struct AgentRequest: Sendable {
     public var prompt: String
@@ -65,12 +75,16 @@ public struct AgentRequest: Sendable {
     public var noTools: Bool
     /// Long-term memory tools (Claude and Codex).
     public var tools: KatusTools?
-    /// Answers permission requests from agents that ask over their own protocol (Codex).
-    public var approve: Approver?
+    /// Sees each tool call that changes something before it runs (Claude and Codex).
+    public var review: ToolReviewer?
+    /// Puts the agent's questions to the user (Claude's AskUserQuestion, Codex's user input requests).
+    public var ask: QuestionAsker?
+    /// Messages for the agent while it runs.
+    public var inbox: AgentInbox?
 
     public init(prompt: String, system: String? = nil, cwd: URL, session: String? = nil, model: String? = nil,
                 history: [ChatMessage] = [], jsonSchema: String? = nil, noTools: Bool = false, tools: KatusTools? = nil,
-                approve: Approver? = nil) {
+                review: ToolReviewer? = nil, ask: QuestionAsker? = nil, inbox: AgentInbox? = nil) {
         self.prompt = prompt
         self.system = system
         self.cwd = cwd
@@ -80,7 +94,9 @@ public struct AgentRequest: Sendable {
         self.jsonSchema = jsonSchema
         self.noTools = noTools
         self.tools = tools
-        self.approve = approve
+        self.review = review
+        self.ask = ask
+        self.inbox = inbox
     }
 }
 

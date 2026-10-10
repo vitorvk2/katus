@@ -1,7 +1,8 @@
 import Foundation
 
 /// Codex through its app server (`codex app-server`), the protocol its IDE extensions use:
-/// streamed items, resumable threads, and permission requests the user answers in Katus.
+/// streamed items, resumable threads, and a request before every command and edit, which the
+/// Katus guard answers (asking the user only when it matters).
 public struct CodexAgent: Agent {
     public let destination: Destination = .codex
     let binary: String
@@ -80,17 +81,26 @@ public struct CodexAgent: Agent {
         ]))
         let turnID = turn["turn"]?["id"]?.string
         client.activeTurn = turnID.map { (threadID, $0) }
+        if let turnID {
+            request.inbox?.attach { text in client.steer(thread: threadID, turn: turnID, text: text) }
+        }
+        defer { request.inbox?.detach() }
 
         var translator = CodexTranslator(turnID: turnID, cwd: request.cwd.path)
         for try await message in client.incoming {
             if let id = message["id"], let method = message["method"]?.string {
                 let params = message["params"] ?? .object([:])
-                guard let ask = translator.approvalRequest(method, params) else {
+                if method == "item/tool/requestUserInput" {
+                    let answers = await request.ask?(CodexTranslator.questions(params))
+                    try client.respond(id, result: CodexTranslator.reply(toQuestions: params, answers: answers))
+                    continue
+                }
+                guard let call = translator.toolCall(method, params) else {
                     try client.respond(id, error: "unsupported request: \(method)")
                     continue
                 }
-                let answer = await request.approve?(ask.tool, ask.detail, ask.reason) ?? .deny
-                try client.respond(id, result: CodexTranslator.reply(to: method, params: params, answer: answer))
+                let verdict = await request.review?(call) ?? .allowed
+                try client.respond(id, result: CodexTranslator.reply(to: method, params: params, allow: verdict.allow))
                 continue
             }
             for event in try translator.translate(message) { emit(event) }
@@ -117,9 +127,11 @@ public struct CodexAgent: Agent {
 /// What `codex.arguments` in config.json asks for, in the app server's terms.
 /// The flags keep their `codex exec` spelling so older configs still apply.
 struct CodexSettings: Sendable, Equatable {
-    var sandbox = "workspace-write"
-    /// `on-request`: Codex works inside the sandbox and asks before going beyond it (network, other folders).
-    var approvalPolicy = "on-request"
+    /// No sandbox of its own: the worktree and the guard keep it in bounds.
+    var sandbox = "danger-full-access"
+    /// `untrusted`: every command and edit is put to Katus first, and the guard answers at once
+    /// for routine work. The older `codex exec` defaults are read as these.
+    var approvalPolicy = "untrusted"
     /// `-c`, `--enable` and `--disable` pairs, passed to the app server as they are.
     var overrides: [String] = []
 
@@ -207,6 +219,15 @@ final class CodexClient: @unchecked Sendable {
         try send(["id": id, "result": result])
     }
 
+    /// Adds a message to the running turn. False when the turn has moved on.
+    func steer(thread: String, turn: String, text: String) -> Bool {
+        guard activeTurn?.turn == turn else { return false }
+        return (try? send(["id": .number(Double(takeID())), "method": .string("turn/steer"), "params": .object([
+            "threadId": .string(thread), "expectedTurnId": .string(turn),
+            "input": .array([.object(["type": .string("text"), "text": .string(text)])]),
+        ])])) != nil
+    }
+
     func respond(_ id: JSONValue, error message: String) throws {
         try send(["id": id, "error": .object(["code": .number(-32601), "message": .string(message)])])
     }
@@ -288,7 +309,7 @@ struct CodexTranslator {
             case "webSearch":
                 return [.tool(name: "web", detail: item?["query"]?.string ?? "")]
             case "fileChange":
-                if let id = item?["id"]?.string { fileChanges[id] = paths(item) }
+                if let id = item?["id"]?.string { fileChanges[id] = absolutePaths(item) }
             case "agentMessage":
                 if wroteText { separatorPending = true }
             default: break
@@ -368,60 +389,78 @@ struct CodexTranslator {
                       costUSD: nil)
     }
 
+    private func absolutePaths(_ item: JSONValue?) -> [String] {
+        (item?["changes"]?.array ?? []).compactMap { $0["path"]?.string }
+    }
+
+    /// Paths relative to the job's folder, for people to read.
     private func paths(_ item: JSONValue?) -> [String] {
+        absolutePaths(item).map(relative)
+    }
+
+    private func relative(_ path: String) -> String {
         let prefix = cwd.hasSuffix("/") ? cwd : cwd + "/"
-        return (item?["changes"]?.array ?? []).compactMap { $0["path"]?.string }.map {
-            $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : $0
-        }
+        return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
     }
 
     // MARK: Permission requests
 
-    struct Ask: Equatable {
-        var tool: String
-        var detail: String
-        var reason: String?
-    }
-
-    /// The question to put to the user, or nil for requests Katus does not handle.
-    func approvalRequest(_ method: String, _ params: JSONValue) -> Ask? {
-        let reason = params["reason"]?.string
+    /// The tool call behind a request, for the guard; nil for requests Katus does not handle.
+    func toolCall(_ method: String, _ params: JSONValue) -> ToolCall? {
+        let reason = params["reason"]?.string.map { " (\($0))" } ?? ""
         switch method {
         case "item/commandExecution/requestApproval":
-            if let command = params["command"]?.string {
-                return Ask(tool: "shell", detail: Self.command(command), reason: reason)
+            if let wrapped = params["command"]?.string {
+                let command = Self.command(wrapped)
+                return ToolCall(tool: "shell", detail: command, input: .object(["command": .string(command)]))
             }
             let host = params["networkApprovalContext"]?["host"]?.string ?? "the network"
-            return Ask(tool: "network", detail: host, reason: reason)
+            return ToolCall(tool: "network", detail: host + reason)
         case "item/fileChange/requestApproval":
             let files = params["itemId"]?.string.flatMap { fileChanges[$0] } ?? []
-            let detail = files.isEmpty ? (params["grantRoot"]?.string ?? "files") : files.joined(separator: ", ")
-            return Ask(tool: "edit", detail: detail, reason: reason)
+            let detail = files.isEmpty ? (params["grantRoot"]?.string ?? "files") : files.map(relative).joined(separator: ", ")
+            return ToolCall(tool: "edit", detail: detail, input: .object(["paths": .array(files.map { .string($0) })]))
         case "item/permissions/requestApproval":
-            return Ask(tool: "permissions", detail: reason ?? params["permissions"]?.compactText ?? "", reason: nil)
+            return ToolCall(tool: "permissions", detail: params["reason"]?.string ?? params["permissions"]?.compactText ?? "")
         case "mcpServer/elicitation/request":
-            return Ask(tool: params["serverName"]?.string ?? "mcp", detail: params["message"]?.string ?? "", reason: nil)
+            return ToolCall(tool: params["serverName"]?.string ?? "mcp", detail: params["message"]?.string ?? "")
         default:
             return nil
         }
     }
 
-    static func reply(to method: String, params: JSONValue, answer: ApprovalAnswer) -> JSONValue {
+    static func reply(to method: String, params: JSONValue, allow: Bool) -> JSONValue {
         switch method {
         case "item/permissions/requestApproval":
-            return .object(["permissions": answer.allows ? (params["permissions"] ?? .object([:])) : .object([:]),
+            return .object(["permissions": allow ? (params["permissions"] ?? .object([:])) : .object([:]),
                             "scope": .string("turn")])
         case "mcpServer/elicitation/request":
-            return answer.allows ? .object(["action": .string("accept"), "content": .object([:])])
-                : .object(["action": .string("decline")])
+            return allow ? .object(["action": .string("accept"), "content": .object([:])]) : .object(["action": .string("decline")])
         default:
-            let decision = switch answer {
-            case .allow: "accept"
-            case .allowJob: "acceptForSession"
-            case .deny, .expired: "decline"
-            }
-            return .object(["decision": .string(decision)])
+            return .object(["decision": .string(allow ? "accept" : "decline")])
         }
+    }
+
+    /// Codex's questions to the user, in the shape Claude's AskUserQuestion uses.
+    static func questions(_ params: JSONValue) -> [QuestionItem] {
+        (params["questions"]?.array ?? []).compactMap { entry in
+            guard let question = entry["question"]?.string else { return nil }
+            let options = (entry["options"]?.array ?? []).compactMap { option in
+                option["label"]?.string.map { QuestionItem.Option(label: $0, description: option["description"]?.string) }
+            }
+            return QuestionItem(question: question, header: entry["header"]?.string, options: options)
+        }
+    }
+
+    /// Answers keyed by each question's id; an unanswered request gets none.
+    static func reply(toQuestions params: JSONValue, answers: QuestionAnswers?) -> JSONValue {
+        var byID: [String: JSONValue] = [:]
+        for entry in params["questions"]?.array ?? [] {
+            guard let id = entry["id"]?.string, let question = entry["question"]?.string,
+                  let answer = answers?[question] else { continue }
+            byID[id] = .object(["answers": .array([.string(answer)])])
+        }
+        return .object(["answers": .object(byID)])
     }
 
     // MARK: Helpers

@@ -41,7 +41,7 @@ import Testing
         let settings = CodexSettings(["--sandbox", "read-only", "-a", "untrusted", "-c", "model_reasoning_effort=\"low\"", "--skip-git-repo-check"])
         #expect(settings.sandbox == "read-only" && settings.approvalPolicy == "untrusted")
         #expect(settings.overrides == ["-c", "model_reasoning_effort=\"low\""])
-        #expect(CodexSettings([]).approvalPolicy == "on-request")
+        #expect(CodexSettings([]).approvalPolicy == "untrusted" && CodexSettings([]).sandbox == "danger-full-access")
     }
 
     @Test func configMergesUserValuesOverDefaults() throws {

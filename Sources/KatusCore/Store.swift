@@ -34,6 +34,11 @@ extension Knowledge: FetchableRecord, MutablePersistableRecord {
     public mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
 }
 
+extension FolderRule: FetchableRecord, MutablePersistableRecord {
+    public static let databaseTableName = "folderRule"
+    public mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
+}
+
 extension Proposal: FetchableRecord, MutablePersistableRecord {
     public static let databaseTableName = "proposal"
     public mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
@@ -124,6 +129,15 @@ public final class Store: Sendable {
         migrator.registerMigration("v3-worktree") { db in
             try db.alter(table: "job") { t in
                 t.add(column: "worktree", .text)
+            }
+        }
+        migrator.registerMigration("v4-folder-rules") { db in
+            try db.create(table: "folderRule") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("path", .text).notNull().unique()
+                t.column("level", .text)
+                t.column("notes", .text).notNull()
+                t.column("updatedAt", .datetime).notNull()
             }
         }
         try migrator.migrate(db)
@@ -273,6 +287,27 @@ public final class Store: Sendable {
     /// Non-private jobs that have a capsule, for the memory index.
     public func jobsWithCapsule() throws -> [Job] {
         try db.read { try Job.filter(Column("capsule") != nil && Column("isPrivate") == false).fetchAll($0) }
+    }
+
+    // MARK: Folder rules
+
+    public func folderRules() throws -> [FolderRule] {
+        try db.read { try FolderRule.order(Column("path")).fetchAll($0) }
+    }
+
+    /// Saves the rule for its folder, replacing the one already there. A rule with no level
+    /// and no notes is removed instead.
+    @discardableResult
+    public func save(_ rule: FolderRule) throws -> FolderRule? {
+        try db.write { db in
+            try FolderRule.filter(Column("path") == rule.path).deleteAll(db)
+            guard rule.level != nil || !rule.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            var saved = rule
+            saved.id = nil
+            saved.updatedAt = .now
+            try saved.insert(db)
+            return saved
+        }
     }
 
     // MARK: Decisions

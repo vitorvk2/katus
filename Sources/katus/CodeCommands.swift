@@ -45,6 +45,119 @@ private func answer(_ id: String, _ answer: ApprovalAnswer) async throws {
     _ = try await EngineClient().call(request)
 }
 
+struct Answer: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Answer an agent's question. Without arguments, lists the open questions.")
+
+    @Argument(help: "Question id, shown when the agent asks.")
+    var id: String?
+
+    @Argument(help: "One answer per question, in order: an option's label or your own words.")
+    var answers: [String] = []
+
+    func run() async throws {
+        let open = try await EngineClient().call(Request(op: .questions)).questions ?? []
+        guard let id else {
+            if open.isEmpty { print("No agent is waiting for an answer.") }
+            for question in open {
+                for item in question.items {
+                    let options = item.options.map(\.label).joined(separator: " / ")
+                    print("\(question.id)  job \(question.jobID) · \(item.question)" + (options.isEmpty ? "" : "  [\(options)]"))
+                }
+            }
+            return
+        }
+        guard let question = open.first(where: { $0.id == id }) else { throw ValidationError("No open question \(id).") }
+        guard answers.count == question.items.count else {
+            throw ValidationError("This request has \(question.items.count) question(s); give one answer for each.")
+        }
+        var request = Request(op: .answerQuestion)
+        request.questionID = id
+        request.answers = Dictionary(uniqueKeysWithValues: zip(question.items.map(\.question), answers))
+        _ = try await EngineClient().call(request)
+        print("Answered.")
+    }
+}
+
+struct Tell: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Send a message to the agent working on a job right now.")
+
+    @Argument(help: "Job id or unique prefix.")
+    var id: String
+
+    @Argument(parsing: .remaining, help: "The message.")
+    var words: [String]
+
+    func run() async throws {
+        var request = Request(op: .steer)
+        request.jobID = id
+        request.text = words.joined(separator: " ")
+        _ = try await EngineClient().call(request)
+        print("Sent.")
+    }
+}
+
+struct Rules: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Show or set what agents may do in a folder without asking.",
+        discussion: "Levels: free (nothing is asked), normal (only what is irreversible or reaches outside), careful (everything beyond reading and editing). Rules apply to the folder and everything below it.")
+
+    @Argument(help: "Folder (defaults to the current one).")
+    var folder: String?
+
+    @Option(help: "free, normal or careful; \"inherit\" removes the folder's own level.")
+    var level: String?
+
+    @Option(help: "Rules in plain words, read by the on-device model. An empty string removes them.")
+    var notes: String?
+
+    func run() async throws {
+        let path = FolderPolicy.normalize(folder ?? FileManager.default.currentDirectoryPath)
+        if level != nil || notes != nil {
+            let existing = (try await EngineClient().call(Request(op: .folderRules)).rules ?? []).first { $0.path == path }
+            var trust = existing?.level
+            if let level {
+                if level == "inherit" { trust = nil } else {
+                    guard let parsed = TrustLevel(rawValue: level) else { throw ValidationError("Unknown level \(level).") }
+                    trust = parsed
+                }
+            }
+            var request = Request(op: .saveFolderRule)
+            request.rule = FolderRule(path: path, level: trust, notes: notes ?? existing?.notes ?? "")
+            _ = try await EngineClient().call(request)
+        }
+        var request = Request(op: .folderPolicy)
+        request.path = path
+        guard let policy = try await EngineClient().call(request).policy else { return }
+        print("\(path): \(policy.level.rawValue)")
+        for note in policy.notes { print("  \(note)") }
+        for file in policy.instructionFiles { print("  reads \(file)") }
+    }
+}
+
+struct GuardCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "guard", abstract: "Show what the guard would do with a command in a folder, without running it.")
+
+    @Argument(help: "The shell command.")
+    var command: String
+
+    @Option(name: .customShort("C"), help: "Folder (defaults to the current one).")
+    var folder: String?
+
+    @Option(help: "What the user asked for, as context.")
+    var request: String?
+
+    func run() async throws {
+        var call = Request(op: .guardCheck)
+        call.path = FolderPolicy.normalize(folder ?? FileManager.default.currentDirectoryPath)
+        call.text = command
+        call.content = request
+        guard let verdict = try await EngineClient().call(call).verdict else { return }
+        print("\(verdict.decision.rawValue) (\(verdict.source.rawValue)): \(verdict.reason)")
+    }
+}
+
 struct Changes: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Show what a code job changed in its worktree.")
 

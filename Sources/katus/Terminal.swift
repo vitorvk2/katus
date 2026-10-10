@@ -103,6 +103,31 @@ struct LiveRenderer {
         case .changes:
             breakLine()
             Terminal.err(Terminal.dim("  · " + Terminal.changesLine(event)) + "\n")
+        case .question:
+            breakLine()
+            let id = event.data?["question"]?.string ?? ""
+            switch event.data?["state"]?.string {
+            case "pending":
+                for item in event.data?["items"]?.array ?? [] {
+                    Terminal.err(Terminal.paint("? \(event.destination?.rawValue ?? "agent") asks: \(item["question"]?.string ?? "")", "35") + "\n")
+                    let options = (item["options"]?.array ?? []).compactMap { $0["label"]?.string }
+                    if !options.isEmpty { Terminal.err(Terminal.dim("  options: " + options.joined(separator: " / ")) + "\n") }
+                }
+                Terminal.err(Terminal.dim("  answer with: katus answer \(id) \"...\"") + "\n")
+            case "answered":
+                let answers = event.data?["answers"]?.object?.values.compactMap(\.string) ?? []
+                Terminal.err(Terminal.dim("  · answered: " + answers.joined(separator: "; ")) + "\n")
+            default:
+                Terminal.err(Terminal.dim("  · nobody answered") + "\n")
+            }
+        case .guarded:
+            breakLine()
+            let decision = event.data?["decision"]?.string ?? ""
+            let reason = event.data?["reason"]?.string ?? ""
+            Terminal.err(Terminal.dim("  · guard \(decision == "allow" ? "allowed" : decision): \(event.text ?? "")\(reason.isEmpty ? "" : " (\(reason))")") + "\n")
+        case .steer:
+            breakLine()
+            Terminal.err(Terminal.dim("  > \(event.text ?? "")") + "\n")
         case .input, .session, .usage, .status, .capsule, .run:
             break
         }

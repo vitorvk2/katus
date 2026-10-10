@@ -80,19 +80,30 @@ import Testing
         #expect(CodexTranslator.command("git status") == "git status")
     }
 
-    @Test func codexApprovalsBecomeQuestions() throws {
+    @Test func codexRequestsBecomeToolCalls() throws {
         var t = CodexTranslator(turnID: "t1", cwd: "/repo")
         _ = try t.translate(try #require(JSONValue.parse(
             #"{"method":"item/started","params":{"item":{"type":"fileChange","id":"exec-9","changes":[{"path":"/repo/hello.txt","kind":{"type":"add"},"diff":""}],"status":"inProgress"}}}"#)))
-        let command = try #require(JSONValue.parse(#"{"command":"/bin/zsh -lc \"npm install\"","reason":"needs network","itemId":"exec-8"}"#))
-        #expect(t.approvalRequest("item/commandExecution/requestApproval", command)
-            == CodexTranslator.Ask(tool: "shell", detail: "npm install", reason: "needs network"))
-        let edit = try #require(JSONValue.parse(#"{"itemId":"exec-9","reason":null}"#))
-        #expect(t.approvalRequest("item/fileChange/requestApproval", edit)?.detail == "hello.txt")
-        #expect(t.approvalRequest("item/tool/call", .object([:])) == nil)
+        let command = try #require(JSONValue.parse(#"{"command":"/bin/zsh -lc \"npm install\"","itemId":"exec-8"}"#))
+        let shell = try #require(t.toolCall("item/commandExecution/requestApproval", command))
+        #expect(shell.tool == "shell" && shell.detail == "npm install" && shell.input["command"]?.string == "npm install")
+        let editParams = try #require(JSONValue.parse(#"{"itemId":"exec-9"}"#))
+        let edit = try #require(t.toolCall("item/fileChange/requestApproval", editParams))
+        #expect(edit.detail == "hello.txt" && edit.input["paths"]?.array?.first?.string == "/repo/hello.txt")
+        #expect(t.toolCall("item/tool/call", .object([:])) == nil)
+        #expect(CodexTranslator.reply(to: "item/commandExecution/requestApproval", params: command, allow: false)["decision"]?.string == "decline")
+    }
 
-        #expect(CodexTranslator.reply(to: "item/commandExecution/requestApproval", params: command, answer: .allowJob)["decision"]?.string == "acceptForSession")
-        #expect(CodexTranslator.reply(to: "item/fileChange/requestApproval", params: edit, answer: .expired)["decision"]?.string == "decline")
+    @Test func codexQuestionsAreAnsweredByID() throws {
+        let params = try #require(JSONValue.parse(#"{"questions":[{"id":"q1","header":"Env","question":"Which environment?","options":[{"label":"staging","description":""}]}]}"#))
+        #expect(CodexTranslator.questions(params).first?.options.first?.label == "staging")
+        let reply = CodexTranslator.reply(toQuestions: params, answers: ["Which environment?": "staging"])
+        #expect(reply["answers"]?["q1"]?["answers"]?.array?.first?.string == "staging")
+    }
+
+    @Test func claudeDropsPermissionFlagsFromOlderConfigs() {
+        #expect(ClaudeAgent.withoutPermissionFlags(["--permission-mode", "acceptEdits", "--model", "opus", "--dangerously-skip-permissions"])
+            == ["--model", "opus"])
     }
 
     @Test func agyStream() throws {

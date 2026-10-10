@@ -22,14 +22,22 @@ public enum Operation: String, Codable, Sendable {
     case settings
     case updateAgents
     case setOpenRouterKey
-    /// Held open until the user answers (used by the permission tool).
-    case askApproval
     case approvals
     case answerApproval
     case changes
     case merge
     case pullRequest
     case discard
+    case questions
+    case answerQuestion
+    /// A message for the agent working on a job right now.
+    case steer
+    case folderRules
+    case saveFolderRule
+    /// The rules in force for `path`, as the guard sees them.
+    case folderPolicy
+    /// What the guard would do with a command (`text`) run in `path`, without running it.
+    case guardCheck
 }
 
 public struct Request: Codable, Sendable {
@@ -63,6 +71,10 @@ public struct Request: Codable, Sendable {
     public var secret: String?
     public var approvalID: String?
     public var answer: ApprovalAnswer?
+    public var questionID: String?
+    /// Answers by question text; nil leaves the question unanswered.
+    public var answers: QuestionAnswers?
+    public var rule: FolderRule?
 
     public init(op: Operation) { self.op = op }
 }
@@ -92,6 +104,10 @@ public struct Response: Codable, Sendable {
     public var approvals: [Approval]?
     public var answer: ApprovalAnswer?
     public var changes: Changes?
+    public var questions: [UserQuestion]?
+    public var rules: [FolderRule]?
+    public var policy: FolderPolicyInfo?
+    public var verdict: GuardCheck?
 
     public init(kind: ResponseKind) { self.kind = kind }
 
@@ -114,4 +130,19 @@ public enum Wire {
         d.dateDecodingStrategy = .millisecondsSince1970
         return d
     }()
+}
+
+/// A folder's rules in force, for the app and the terminal.
+public struct FolderPolicyInfo: Codable, Sendable, Equatable {
+    public var level: TrustLevel
+    public var notes: [String]
+    /// Which project instruction files the guard reads there.
+    public var instructionFiles: [String]
+}
+
+/// A dry run of the guard, for `katus guard`.
+public struct GuardCheck: Codable, Sendable, Equatable {
+    public var decision: GuardDecision
+    public var reason: String
+    public var source: GuardSource
 }
