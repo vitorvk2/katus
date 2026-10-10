@@ -4,10 +4,13 @@ import SwiftUI
 /// Job status at a glance; finished jobs show the color of the agent that handled them.
 struct StatusGlyph: View {
     let job: Job
+    var waiting = false
 
     var body: some View {
         ZStack {
             switch job.status {
+            case .running where waiting:
+                Image(systemName: "hand.raised.fill").foregroundStyle(.orange).font(.caption)
             case .running:
                 ProgressView().controlSize(.mini)
             case .done:
@@ -20,6 +23,6 @@ struct StatusGlyph: View {
         }
         .frame(width: 12)
         .accessibilityElement()
-        .accessibilityLabel(job.status.label)
+        .accessibilityLabel(waiting ? "Waiting for you" : job.status.label)
     }
 }

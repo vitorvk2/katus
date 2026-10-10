@@ -23,7 +23,17 @@ final class AppModel {
     /// Stored events per job. Streamed text is not stored; it lives in `liveText` until the reply lands.
     private(set) var timelines: [String: [Event]] = [:]
     private(set) var liveText: [String: String] = [:]
+    /// Agents waiting for the user's permission, oldest first.
+    private(set) var approvals: [Approval] = []
+    /// What each code job changed in its worktree, loaded when the job is shown.
+    private(set) var changes: [String: Changes] = [:]
+    /// Called for each new permission request, so it can be announced outside the app.
+    var onApproval: ((Approval) -> Void)?
+    /// Called when a request is answered or expires, so its announcement can be withdrawn.
+    var onApprovalClosed: ((String) -> Void)?
     var selection: SidebarItem?
+    /// The job whose worktree changes are being reviewed, shown as a sheet.
+    var review: ChangesReview?
     /// Failure of something the user asked for (stop, correct, restart), shown as an alert.
     var actionError: String?
     /// Last failed refresh; refreshes retry on their own, so this is only for diagnostics.
@@ -62,6 +72,10 @@ final class AppModel {
             liveText[event.jobID] = nil
         case .status:
             if JobStatus(rawValue: event.text ?? "")?.isFinal == true { liveText[event.jobID] = nil }
+        case .approval:
+            applyApproval(event)
+        case .changes:
+            Task { await loadChanges(event.jobID) }
         default:
             break
         }
@@ -69,7 +83,18 @@ final class AppModel {
         if let id = event.id, events.contains(where: { $0.id == id }) { return }
         events.append(event)
         timelines[event.jobID] = events
-        if [.status, .decision, .capsule, .proposal].contains(event.kind) { scheduleRefresh() }
+        if [.status, .decision, .capsule, .proposal, .changes].contains(event.kind) { scheduleRefresh() }
+    }
+
+    private func applyApproval(_ event: Event) {
+        if let approval = Approval(event: event) {
+            guard !approvals.contains(where: { $0.id == approval.id }) else { return }
+            approvals.append(approval)
+            onApproval?(approval)
+        } else if let id = event.data?["approval"]?.string {
+            approvals.removeAll { $0.id == id }
+            onApprovalClosed?(id)
+        }
     }
 
     /// Bursts of events (a decision, then a status) cause a single refresh.
@@ -95,12 +120,14 @@ final class AppModel {
             async let proposals = link.call(Request(op: .proposals)).proposals
             async let knowledge = link.call(Request(op: .knowledge)).knowledge
             async let settings = link.call(Request(op: .settings)).settings
+            async let approvals = link.call(Request(op: .approvals)).approvals
             self.jobs = try await jobs ?? []
             self.decisions = try await decisions ?? []
             self.status = try await status
             self.proposals = try await proposals ?? []
             self.knowledge = try await knowledge ?? []
             self.settings = try await settings
+            self.approvals = try await approvals ?? []
             refreshError = nil
         } catch {
             refreshError = error.localizedDescription
@@ -114,6 +141,11 @@ final class AppModel {
     func timeline(_ id: String) -> [Event] { timelines[id] ?? [] }
 
     var runningJobs: [Job] { jobs.filter { $0.status == .running } }
+
+    /// Jobs with an agent waiting for the user's answer.
+    var waitingJobIDs: Set<String> { Set(approvals.map(\.jobID)) }
+
+    func approvals(of jobID: String) -> [Approval] { approvals.filter { $0.jobID == jobID } }
 
     /// Folders of recent jobs, newest first, used to guess the project from a window title.
     var recentFolders: [String] {
@@ -278,6 +310,15 @@ final class AppModel {
         } catch {
             actionError = "Could not start the engine. Run `katus install` in a terminal. (\(error.localizedDescription))"
         }
+    }
+
+    /// One request to the engine, for the extensions in other files.
+    func call(_ request: Request) async throws -> Response {
+        try await link.call(request)
+    }
+
+    func setChanges(_ value: Changes?, for jobID: String) {
+        changes[jobID] = value
     }
 
     private func upsert(_ job: Job) {

@@ -14,6 +14,8 @@ struct MainWindow: View {
             case .job(let id):
                 JobDetail(jobID: id)
                     .id(id)
+            case .desk:
+                DeskView()
             case .routing:
                 RoutingLog()
             case .memory:
@@ -24,6 +26,9 @@ struct MainWindow: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if model.connection == .offline { EngineBanner() }
+        }
+        .sheet(item: $model.review) { review in
+            ChangesSheet(jobID: review.jobID)
         }
         .alert("Something went wrong", item: $model.actionError) { _ in
             Button("OK") {}

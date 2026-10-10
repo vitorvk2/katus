@@ -7,11 +7,15 @@ struct Sidebar: View {
     @State private var query = ""
 
     var body: some View {
-        let groups = JobGroup.make(from: model.jobs, matching: query)
+        let waiting = model.waitingJobIDs
+        let groups = JobGroup.make(from: model.jobs, matching: query, waiting: waiting)
         List(selection: $selection) {
             Section {
                 Label("New job", systemImage: "square.and.pencil")
                     .tag(SidebarItem.newJob)
+                Label("Desk", systemImage: "rectangle.3.group")
+                    .badge(model.runningJobs.count)
+                    .tag(SidebarItem.desk)
                 Label("Memory", systemImage: "brain")
                     .badge(model.proposals.count)
                     .tag(SidebarItem.memory)
@@ -21,7 +25,7 @@ struct Sidebar: View {
             ForEach(groups) { group in
                 Section(group.title) {
                     ForEach(group.jobs) { job in
-                        JobRow(job: job).tag(SidebarItem.job(job.id))
+                        JobRow(job: job, waiting: waiting.contains(job.id)).tag(SidebarItem.job(job.id))
                     }
                 }
             }

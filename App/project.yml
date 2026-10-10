@@ -61,3 +61,7 @@ targets:
         DEAD_CODE_STRIPPING: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+      configs:
+        # Debug builds run next to the installed app, with their own defaults and privacy grants.
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: dev.katus.app.debug

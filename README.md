@@ -28,7 +28,7 @@ Rate limits fall back automatically: Claude → Claude via `agy`, Codex → Clau
 
 - Every invocation starts a **new job with empty context**.
 - `katus -c` continues the latest job, `katus -t <id>` a specific one.
-- The same agent continuing a job resumes its native session (`claude --resume`, `codex exec resume`, `agy --conversation`).
+- The same agent continuing a job resumes its native session (`claude --resume`, a Codex thread, `agy --conversation`).
 - A different agent receives the job **capsule**: a short living summary the local model rewrites after every turn.
 
 ## Usage
@@ -51,6 +51,34 @@ katus status
 
 Code requests run in the current git repository (or `-C <dir>`); everything else runs in
 a private folder per job.
+
+## Code jobs: worktrees and permissions
+
+When a job's folder is inside a git repository, Claude, Codex and agy work in a **worktree of
+their own** (`~/.katus/worktrees/<repo>/<job>`, branch `katus/<title>-<id>`), created from the
+commit your checkout is on. Your checkout never changes until you decide:
+
+```sh
+katus changes <id> [--diff]       # what the job changed, uncommitted edits included
+katus merge <id> [-m "message"]   # into the branch your checkout is on; the worktree goes away
+katus pr <id>                     # push and open (or update) a pull request with gh
+katus discard <id>                # delete the worktree and its branch
+```
+
+A worktree the agents left untouched is removed when the turn ends. The app does the same from
+the job's inspector (Review Changes…). Turn worktrees off in Settings > Agents to let agents work
+in the checkout itself.
+
+Anything an agent may not do on its own waits for you instead of failing:
+
+- **Claude** sends its permission requests to a tool served by `katus mcp` (`--permission-prompt-tool`).
+  Your own Claude settings still decide what needs asking.
+- **Codex** runs through `codex app-server` with sandbox `workspace-write` and approval policy
+  `on-request`: it asks before going past the sandbox (other folders, the network when blocked).
+
+Requests show up in the job, on the Desk, in the quick panel and as a notification with Allow and
+Deny. From the terminal: `katus approve` lists them, `katus approve <id>` (or `--all` for the rest
+of the job) and `katus deny <id>` answer. Unanswered requests are denied after `approvalMinutes`.
 
 ## Memory
 
@@ -86,13 +114,18 @@ katus memory forget 3
 - **Quick panel**: tap ⌃⌥Space anywhere to type, hold it to talk (transcribed on this Mac by the
   same Gemma model that routes). It picks up the frontmost app, selected text, the browser tab
   and the Finder selection as removable context, and shows the route and the answer as it streams.
-- **Main window**: new jobs (⌘N), every job as a timeline (route, tools, replies), an inspector with
-  the capsule, working folder, agent sessions and usage, the Memory tab (search, proposals to review,
-  agent knowledge), and a routing log where any decision can be corrected in one click.
+- **Main window**: new jobs (⌘N), every job as a timeline (route, tools, permission requests, replies,
+  changes), an inspector with the capsule, the worktree and its changes, agent sessions (take one over
+  in Terminal) and usage, the Memory tab (search, proposals to review, agent knowledge), and a routing
+  log where any decision can be corrected in one click.
+- **Desk**: every agent at work, one lane per job and one card per agent, connected in the order
+  the orchestration handed the work along (conductor, then the agent it chose). Cards show the model,
+  the time, the latest steps, what the agent is saying and any request waiting for you.
 - **Elsewhere**: menu bar item, Services menu ("Send to Katus"), `katus://ask?text=...&send=1`,
   and an "Ask Katus" shortcut for Shortcuts and Siri.
 
-Build it with Xcode 27 (the project is generated from `App/project.yml`):
+Build it with Xcode 27 (the project is generated from `App/project.yml`; Debug builds use the
+bundle id `dev.katus.app.debug`, so they run next to the installed app):
 
 ```sh
 brew install xcodegen
@@ -133,9 +166,11 @@ Only the keys you change need to stay in the file; it is merged over the default
 | `memory.proposeMemories` | true | let the local model suggest memories |
 | `routing.minConfidence` | 0.55 | below this the conductor decides |
 | `claude.arguments` | `--permission-mode acceptEdits` | extra CLI flags |
-| `codex.arguments` | `--sandbox workspace-write` | |
+| `codex.arguments` | `--sandbox workspace-write` | also `-a <policy>` and `-c key=value` |
 | `agy.arguments` | `--sandbox --dangerously-skip-permissions` | |
 | `maxConcurrentAgents` | 3 | CLI agents running at once |
+| `worktrees` | `~/.katus/worktrees` | where code jobs get their worktrees |
+| `approvalMinutes` | 30 | how long a permission request waits |
 
 OpenRouter key: `security add-generic-password -s katus -a openrouter -w <key>` (or `OPENROUTER_API_KEY`).
 

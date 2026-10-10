@@ -16,11 +16,16 @@ struct MenuBarContent: View {
             Button("Start engine", action: model.restartEngine)
         }
 
+        let waiting = model.waitingJobIDs
         if !model.runningJobs.isEmpty {
             Divider()
-            ForEach(model.runningJobs) { job in
+            ForEach(model.runningJobs.filter { waiting.contains($0.id) }) { job in
+                Button("Waiting: \(job.title)", systemImage: "hand.raised.fill") { show(.job(job.id)) }
+            }
+            ForEach(model.runningJobs.filter { !waiting.contains($0.id) }) { job in
                 Button(job.title) { show(.job(job.id)) }
             }
+            Button("Open the Desk") { show(.desk) }
         }
 
         Divider()
@@ -37,7 +42,9 @@ struct MenuBarContent: View {
 
     private var statusLine: String {
         let running = model.runningJobs.count
-        return running == 0 ? "Ready, press \(HotKey.Combo.standard.display)" : "\(running) running"
+        let waiting = model.waitingJobIDs.count
+        if running == 0 { return "Ready, press \(HotKey.Combo.standard.display)" }
+        return waiting == 0 ? "\(running) running" : "\(running) running, \(waiting) waiting for you"
     }
 
     private func showPanel() {

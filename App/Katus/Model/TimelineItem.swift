@@ -5,6 +5,8 @@ struct TimelineItem: Identifiable {
     let event: Event
     let rail: Destination?
     let index: Int
+    /// For a permission request, how it was answered; nil while it waits.
+    var answer: ApprovalAnswer?
 
     var id: String { event.id.map(String.init) ?? "live-\(index)" }
 
@@ -13,6 +15,14 @@ struct TimelineItem: Identifiable {
     static func build(_ events: [Event]) -> [TimelineItem] {
         var items: [TimelineItem] = []
         var rail: Destination?
+        // Each request appears once, where it was asked, showing how it ended.
+        var answers: [String: ApprovalAnswer] = [:]
+        for event in events where event.kind == .approval {
+            if let id = event.data?["approval"]?.string,
+               let answer = event.data?["state"]?.string.flatMap(ApprovalAnswer.init(rawValue:)) {
+                answers[id] = answer
+            }
+        }
         for (index, event) in events.enumerated() {
             switch event.kind {
             case .input:
@@ -21,13 +31,17 @@ struct TimelineItem: Identifiable {
             case .decision:
                 rail = event.destination
                 items.append(TimelineItem(event: event, rail: rail, index: index))
-            case .tool, .reply, .warning, .error:
+            case .tool, .reply, .warning, .error, .changes:
                 items.append(TimelineItem(event: event, rail: event.destination ?? rail, index: index))
+            case .approval:
+                guard event.data?["state"]?.string == "pending" else { continue }
+                let id = event.data?["approval"]?.string ?? ""
+                items.append(TimelineItem(event: event, rail: event.destination ?? rail, index: index, answer: answers[id]))
             case .status:
                 if JobStatus(rawValue: event.text ?? "") == .cancelled {
                     items.append(TimelineItem(event: event, rail: rail, index: index))
                 }
-            case .session, .usage, .text, .capsule, .proposal:
+            case .session, .usage, .text, .capsule, .proposal, .run:
                 continue
             }
         }

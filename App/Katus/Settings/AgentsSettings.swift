@@ -1,8 +1,7 @@
 import KatusCore
 import SwiftUI
 
-/// Which cloud agents Katus may use, and the OpenRouter key.
-/// The local models (gatekeeper, local and heavy) are always on.
+/// The on-device models, which cloud agents Katus may use, how code jobs run, and the OpenRouter key.
 struct AgentsSettings: View {
     @Environment(AppModel.self) private var model
     @State private var agents = AgentSettings()
@@ -26,10 +25,27 @@ struct AgentsSettings: View {
                 Text("When an agent is off, the gatekeeper does not offer it, and requests that name it go to the closest one that is on. Local models always stay available.")
             }
 
+            Section {
+                Toggle(isOn: $agents.worktrees) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Run code jobs in their own worktree")
+                        Text("Agents work on a katus/… branch in a separate copy of the repository. You review the changes, then merge them or open a pull request.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("Code")
+            } footer: {
+                Text(agents.worktrees
+                     ? "Commands outside what an agent may do on its own wait for your answer, here or in a notification."
+                     : "Agents change files in your checkout directly.")
+            }
+
             OpenRouterKeySection()
         }
         .formStyle(.grouped)
-        .frame(minHeight: 840)
+        .frame(minHeight: 960)
         .onAppear(perform: load)
         .onChange(of: model.settings) { load() }
         .onChange(of: agents) { _, updated in save(updated) }

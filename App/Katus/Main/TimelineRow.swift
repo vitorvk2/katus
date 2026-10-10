@@ -32,7 +32,11 @@ struct TimelineRow: View {
                 RailRow(rail: item.rail) {
                     Label("Stopped", systemImage: "stop.circle").foregroundStyle(.secondary)
                 }
-            case .session, .usage, .text, .capsule, .proposal:
+            case .approval:
+                RailRow(rail: item.rail) { ApprovalRow(event: event, answer: item.answer) }
+            case .changes:
+                RailRow(rail: item.rail) { ChangesLine(event: event) }
+            case .session, .usage, .text, .capsule, .proposal, .run:
                 EmptyView()
             }
         }

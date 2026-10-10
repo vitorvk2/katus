@@ -3,10 +3,11 @@ import SwiftUI
 
 struct JobRow: View {
     let job: Job
+    var waiting = false
 
     var body: some View {
         HStack(spacing: 10) {
-            StatusGlyph(job: job)
+            StatusGlyph(job: job, waiting: waiting)
             VStack(alignment: .leading, spacing: 2) {
                 Text(job.title).lineLimit(1)
                 HStack(spacing: 6) {
@@ -15,6 +16,12 @@ struct JobRow: View {
                     }
                     Text(job.updatedAt, format: .dateTime.hour().minute())
                         .foregroundStyle(.secondary)
+                    if let worktree = job.worktree {
+                        Image(systemName: "arrow.triangle.branch")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Worktree")
+                            .help(worktree.branch)
+                    }
                     if job.isPrivate {
                         Image(systemName: "lock.fill")
                             .foregroundStyle(.secondary)
