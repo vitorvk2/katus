@@ -38,7 +38,6 @@ struct JobDetail: View {
                     }
                     .padding(.horizontal, Metrics.timelineInset)
                     .padding(.vertical, 22)
-                    .frame(maxWidth: Metrics.readableWidth, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .followsBottom()
@@ -50,9 +49,8 @@ struct JobDetail: View {
         .navigationTitle(job?.title ?? "Job")
         .navigationSubtitle(job.map(subtitle) ?? "")
         .toolbar {
-            // The view switch sits in the middle, like other macOS view modes; actions stay on the job's
-            // side. The inspector's toggle belongs to the inspector, which keeps it at the trailing edge
-            // when it is closed too, so it is not repeated here.
+            // The view switch sits in the middle, like other macOS view modes. The job's actions sit with
+            // the inspector's toggle, which the inspector keeps at the trailing edge when it is closed too.
             ToolbarItem(placement: .principal) {
                 Picker("View", selection: Binding(get: { model.showsDesk(jobID) }, set: { model.deskJobs[jobID] = $0 })) {
                     Text("Timeline").tag(false)
@@ -62,24 +60,22 @@ struct JobDetail: View {
                 .fixedSize()
                 .help("Show the job as a timeline, or as a grid of its agents and terminals")
             }
-            ToolbarItemGroup(placement: .primaryAction) {
-                if desk {
-                    Button("New Terminal", systemImage: "plus.rectangle.on.rectangle", action: openShell)
-                        .help("Open a shell in this job's folder")
-                }
-                if job?.status == .running {
-                    Button("Stop", systemImage: "stop.fill", action: stop)
-                } else if job != nil {
-                    Button("Delete", systemImage: "trash", action: delete)
-                        .help("Move this job to Recently Deleted (⌘⌫); it can be restored for \(Job.deletionDays) days")
-                }
-            }
         }
         .inspector(isPresented: $showInspector) {
             Inspector(jobID: jobID)
                 .inspectorColumnWidth(min: 240, ideal: 290, max: 380)
                 .toolbar {
                     Spacer()
+                    if desk {
+                        Button("New Terminal", systemImage: "plus.rectangle.on.rectangle", action: openShell)
+                            .help("Open a shell in this job's folder")
+                    }
+                    if job?.status == .running {
+                        Button("Stop", systemImage: "stop.fill", action: stop)
+                    } else if job != nil {
+                        Button("Delete", systemImage: "trash", action: delete)
+                            .help("Move this job to Recently Deleted (⌘⌫); it can be restored for \(Job.deletionDays) days")
+                    }
                     Button("Inspector", systemImage: "sidebar.right", action: toggleInspector)
                         .help(showInspector ? "Hide the inspector" : "Show the inspector")
                 }
