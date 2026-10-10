@@ -6,12 +6,18 @@ struct TerminalTile: View {
     let info: TerminalInfo
     @Binding var focused: String?
     @Environment(AppModel.self) private var model
+    @State private var stopping = false
 
     /// What runs there: the command, or the folder for a plain shell and a session taken over.
     private var subtitle: String {
-        info.command.contains("exec zsh") || info.kind == .takeOver
+        info.command.isEmpty || info.command.contains("exec zsh") || info.kind == .takeOver
             ? (info.cwd as NSString).abbreviatingWithTildeInPath
             : info.command
+    }
+
+    private func stop() {
+        stopping = true
+        model.stop(terminal: info.id)
     }
 
     var body: some View {
@@ -29,17 +35,18 @@ struct TerminalTile: View {
                     .truncationMode(.middle)
             }
             Spacer(minLength: 4)
-            if info.running {
-                Button("Stop", systemImage: "stop.fill") { model.stop(terminal: info.id) }
+            if info.running && stopping {
+                ProgressView().controlSize(.small).help("Stopping")
+            } else if info.running {
+                Button("Stop", systemImage: "stop.fill", action: stop)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
-                    .help("Stop this terminal's command")
-            } else {
-                Button("Close", systemImage: "xmark") { model.closedTerminals.insert(info.id) }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help("Remove this finished terminal from the Desk")
+                    .help("Stop the command and keep its output here")
             }
+            Button("Close", systemImage: "xmark") { model.close(terminal: info.id) }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help(info.running ? "Stop the command and remove this terminal" : "Remove this terminal from the Desk")
             FocusButton(id: DeskTile.terminal(info).id, focused: $focused)
         } content: {
             LiveTerminal(terminalID: info.id)

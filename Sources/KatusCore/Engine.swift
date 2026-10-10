@@ -734,18 +734,21 @@ public actor Engine {
 
     /// Opens a pseudo terminal in the job's folder. Its output streams to the app live; opening and
     /// exiting are stored, so the job shows its terminals after a restart of the app.
+    /// An empty command opens an interactive shell; `size` starts it at its tile's size.
     public func openTerminal(jobID: String, command: String, title: String?, kind: TerminalKind = .shell,
-                             destination: Destination? = nil, cwd: URL? = nil) async throws -> TerminalInfo {
+                             destination: Destination? = nil, cwd: URL? = nil,
+                             size: (cols: Int, rows: Int)? = nil) async throws -> TerminalInfo {
         guard let job = try store.job(jobID) else { throw KatusError("job \(jobID) not found") }
         let folder = try cwd ?? workingDirectory(job)
-        let info = TerminalInfo(id: Job.newID(), jobID: jobID, title: title.flatMap { $0.isEmpty ? nil : $0 } ?? command,
+        let fallbackTitle = command.isEmpty ? "Shell" : command
+        let info = TerminalInfo(id: Job.newID(), jobID: jobID, title: title.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackTitle,
                                 command: command, cwd: folder.path, kind: kind, destination: destination,
                                 running: true, exitCode: nil, startedAt: .now)
         // Output events go out in order through one stream per terminal.
         let (stream, sink) = AsyncStream<Event>.makeStream()
         let hub = self.hub
         Task { for await event in stream { await hub.publish(event) } }
-        let session = TerminalSession(info: info, onOutput: { _, data, sequence in
+        let session = TerminalSession(info: info, size: size, onOutput: { _, data, sequence in
             sink.yield(Event(jobID: jobID, kind: .terminal, destination: destination, data: .object([
                 "terminal": .string(info.id), "output": .string(data.base64EncodedString()), "seq": .number(Double(sequence)),
             ])))

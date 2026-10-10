@@ -109,14 +109,17 @@ extension AppModel {
         }
     }
 
-    /// A login shell in the job's folder.
+    /// An interactive login shell in the job's folder, started at the size its tile will have.
     func openShell(jobID: String) {
+        let shown = DeskTile.tiles(runs: AgentRun.latestTurn(timeline(jobID)),
+                                   terminals: (terminals[jobID] ?? []).filter { !closedTerminals.contains($0.id) })
+        let size = DeskTile.terminalSize(tiles: shown.count + 1, in: deskSize)
         Task {
             var request = Request(op: .openTerminal)
             request.jobID = jobID
-            // No end-of-line mark: the shell starts before the tile sets its width, and zsh's mark would linger.
-            request.text = "PROMPT_EOL_MARK='' exec zsh -l"
             request.title = "Shell"
+            request.cols = size?.cols
+            request.rows = size?.rows
             do {
                 _ = try await call(request)
                 await loadTerminals(jobID)
@@ -124,6 +127,12 @@ extension AppModel {
                 actionError = "Could not open a terminal: \(error.localizedDescription)"
             }
         }
+    }
+
+    /// Stops the terminal and takes it off the Desk.
+    func close(terminal id: String) {
+        closedTerminals.insert(id)
+        stop(terminal: id)
     }
 
     func stop(terminal id: String) {

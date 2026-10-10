@@ -37,8 +37,10 @@ final class AppModel {
     private(set) var transcripts: [String: String] = [:]
     /// Jobs shown as a Desk instead of a timeline, by the user's choice.
     var deskJobs: [String: Bool] = [:]
-    /// Finished terminals the user closed; they leave the Desk.
+    /// Terminals the user closed; they leave the Desk.
     var closedTerminals: Set<String> = []
+    /// The Desk's size the last time it was laid out, to start new terminals at their tile's size.
+    var deskSize: CGSize = .zero
     /// Called for each new permission request, so it can be announced outside the app.
     var onApproval: ((Approval) -> Void)?
     /// Called when a request is answered or expires, so its announcement can be withdrawn.

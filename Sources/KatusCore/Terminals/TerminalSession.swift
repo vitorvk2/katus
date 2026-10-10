@@ -43,13 +43,16 @@ final class TerminalSession: @unchecked Sendable {
     private var monitor: DispatchSourceProcess?
     private var finished = false
 
-    init(info: TerminalInfo, onOutput: @escaping (TerminalSession, Data, Int) -> Void, onExit: @escaping (TerminalInfo) -> Void) {
+    /// `size` starts the terminal at its tile's size, so what it prints first is laid out right.
+    init(info: TerminalInfo, size: (cols: Int, rows: Int)? = nil,
+         onOutput: @escaping (TerminalSession, Data, Int) -> Void, onExit: @escaping (TerminalInfo) -> Void) {
         self.info = info
         self.onOutput = onOutput
         self.onExit = onExit
         self.queue = DispatchQueue(label: "dev.katus.terminal.\(info.id)")
         bridge.session = self
-        emulator = Terminal(delegate: bridge, options: TerminalOptions(cols: 120, rows: 36, scrollback: 5000))
+        let cols = max(20, size?.cols ?? 120), rows = max(4, size?.rows ?? 36)
+        emulator = Terminal(delegate: bridge, options: TerminalOptions(cols: cols, rows: rows, scrollback: 5000))
         process = LocalProcess(delegate: bridge, dispatchQueue: queue)
     }
 
@@ -57,16 +60,19 @@ final class TerminalSession: @unchecked Sendable {
     var id: String { info.id }
 
     /// Runs `command` through a login shell, so it finds what the user's terminal finds.
+    /// An empty command is an interactive shell, started directly rather than from another one.
     func start(environment: [String: String]) {
         var env = environment
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
+        // No end-of-line mark: a shell reflowed into a narrower tile would leave zsh's "%" behind.
+        if info.command.isEmpty { env["PROMPT_EOL_MARK"] = "" }
         let variables = env.map { "\($0.key)=\($0.value)" }
         // SwiftTerm forks without closing the engine's descriptors (database, pipes, sockets),
         // so they are all marked to close when the shell starts.
         for fd in 3..<min(getdtablesize(), 4096) { UnixSocket.closeOnExec(fd) }
-        process.startProcess(executable: "/bin/zsh", args: ["-l", "-c", info.command], environment: variables,
-                             currentDirectory: info.cwd)
+        process.startProcess(executable: "/bin/zsh", args: info.command.isEmpty ? ["-l"] : ["-l", "-c", info.command],
+                             environment: variables, currentDirectory: info.cwd)
         let pid = process.shellPid
         guard pid > 0 else {
             exited(nil)
@@ -120,12 +126,15 @@ final class TerminalSession: @unchecked Sendable {
         }
     }
 
+    /// Hangs up, as closing a terminal window does: interactive shells ignore SIGTERM but end on
+    /// SIGHUP, and pass it to what they run. Anything still alive a second later is killed.
     func terminate() {
         guard process.running else { return }
-        kill(process.shellPid, SIGTERM)
         let pid = process.shellPid
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [process] in
-            if process?.running == true { kill(pid, SIGKILL) }
+        kill(pid, SIGHUP)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.snapshot.running else { return }
+            kill(pid, SIGKILL)
         }
     }
 

@@ -8,22 +8,16 @@ struct JobDesk: View {
     @Environment(AppModel.self) private var model
     @State private var focused: String?
 
-    static let spacing: CGFloat = 10
-    static let minimumHeight: CGFloat = 240
-
     var body: some View {
         let terminals = (model.terminals[job.id] ?? []).filter { !model.closedTerminals.contains($0.id) }
         let all = DeskTile.tiles(runs: AgentRun.latestTurn(model.timeline(job.id)), terminals: terminals)
         let shown = all.filter { focused == nil || $0.id == focused }
         GeometryReader { proxy in
             let columns = DeskTile.columns(for: shown.count)
-            let rows = max(1, Int((Double(shown.count) / Double(columns)).rounded(.up)))
-            let width = (proxy.size.width - Self.spacing * CGFloat(columns - 1)) / CGFloat(columns)
-            let fitted = (proxy.size.height - Self.spacing * CGFloat(rows - 1)) / CGFloat(rows)
-            let height = max(Self.minimumHeight, fitted)
+            let size = DeskTile.tileSize(count: shown.count, in: proxy.size)
             ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(max(0, width)), spacing: Self.spacing), count: columns),
-                          spacing: Self.spacing) {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(size.width), spacing: DeskTile.spacing), count: columns),
+                          spacing: DeskTile.spacing) {
                     ForEach(shown) { tile in
                         Group {
                             switch tile {
@@ -31,13 +25,14 @@ struct JobDesk: View {
                             case .terminal(let info): TerminalTile(info: info, focused: $focused)
                             }
                         }
-                        .frame(height: height)
+                        .frame(height: size.height)
                     }
                 }
             }
-            .scrollDisabled(height == fitted)
+            .scrollDisabled(size.height > DeskTile.minimumHeight)
+            .onChange(of: proxy.size, initial: true) { _, size in model.deskSize = size }
         }
-        .padding(Self.spacing)
+        .padding(DeskTile.spacing)
         .overlay {
             if all.isEmpty {
                 ContentUnavailableView("No agent yet", systemImage: "rectangle.3.group",

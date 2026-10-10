@@ -263,9 +263,11 @@ public final class EngineServer: @unchecked Sendable {
             try connection.send(Response(kind: .ok))
 
         case .openTerminal:
-            guard let command = request.text, !command.isEmpty else { throw KatusError("openTerminal needs text") }
+            // No text opens an interactive shell.
+            let size = request.cols.flatMap { cols in request.rows.map { (cols: cols, rows: $0) } }
             var r = Response(kind: .ok)
-            r.terminal = try await engine.openTerminal(jobID: try resolve(request.jobID), command: command, title: request.title)
+            r.terminal = try await engine.openTerminal(jobID: try resolve(request.jobID), command: request.text ?? "",
+                                                       title: request.title, size: size)
             try connection.send(r)
 
         case .terminals:
