@@ -39,6 +39,8 @@ enum Compaction {
                 parts.append("Subagent (\(event.destination?.rawValue ?? "agent")): " + CapsuleWriter.clip(text, 4000))
             case .reply:
                 parts.append("Assistant (\(event.destination?.rawValue ?? "agent")): " + text)
+            case .tool where text == AgentEvent.compaction:
+                break
             case .tool:
                 let detail = event.data?["detail"]?.string ?? ""
                 parts.append("[\(text)\(detail.isEmpty ? "" : ": " + String(detail.prefix(160)))]")

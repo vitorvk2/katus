@@ -82,6 +82,17 @@ import Testing
         #expect(try store.turns(of: "j2") == [Turn(input: "pergunta 1", reply: "resposta 1", destination: .codex)])
     }
 
+    @Test func aCompactionMidTurnKeepsItsRequest() throws {
+        let store = try makeStore()
+        try store.save(Job(id: "j6", title: "t", isPrivate: false, cwd: nil))
+        try store.insert(Event(jobID: "j6", kind: .input, text: "pergunta 1"))
+        try store.insert(Event(jobID: "j6", kind: .reply, destination: .claude, text: "resposta 1"))
+        try store.insert(Event(jobID: "j6", kind: .input, text: "pergunta 2"))
+        try store.insert(Event(jobID: "j6", kind: .compact, text: "resumo", data: .object(["automatic": .bool(true)])))
+        try store.insert(Event(jobID: "j6", kind: .reply, destination: .claude, text: "resposta 2"))
+        #expect(try store.turns(of: "j6") == [Turn(input: "pergunta 2", reply: "resposta 2", destination: .claude)])
+    }
+
     @Test func sessionsAndCorrections() throws {
         let store = try makeStore()
         try store.save(Job(id: "j3", title: "t", isPrivate: false, cwd: nil))

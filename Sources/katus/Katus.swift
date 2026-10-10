@@ -206,7 +206,10 @@ struct Show: AsyncParsableCommand {
             case .terminal:
                 if let state = event.data?["state"]?.string { print("\(time)   · terminal \(state): \(event.text ?? "")") }
             case .compact:
-                print("\(time)   ── compacted: the next turn starts from this summary ──")
+                let note = event.data?["automatic"]?.bool == true
+                    ? "the context ran out: compacted, the request was tried again from this summary"
+                    : "compacted: the next turn starts from this summary"
+                print("\(time)   ── \(note) ──")
                 print(event.text ?? "")
             case .usage, .session, .text, .status, .capsule, .run, .progress:
                 continue

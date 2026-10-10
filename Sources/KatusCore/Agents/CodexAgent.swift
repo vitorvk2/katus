@@ -326,6 +326,8 @@ struct CodexTranslator {
                 if let id = item?["id"]?.string { fileChanges[id] = absolutePaths(item) }
             case "agentMessage":
                 if wroteText { separatorPending = true }
+            case "contextCompaction":
+                return [.tool(name: AgentEvent.compaction, detail: "")]
             default: break
             }
 
@@ -344,7 +346,7 @@ struct CodexTranslator {
             case "fileChange":
                 guard item?["status"]?.string == "completed" else { return [] }
                 return [.tool(name: "edit", detail: paths(item).joined(separator: ", ")), .toolDone]
-            case "commandExecution", "mcpToolCall", "webSearch":
+            case "commandExecution", "mcpToolCall", "webSearch", "contextCompaction":
                 return [.toolDone]
             default: break
             }
@@ -377,7 +379,8 @@ struct CodexTranslator {
                 throw CancellationError()
             default:
                 let error = turn?["error"] ?? failure
-                throw AgentError(message: Self.message(error), rateLimited: Self.isRateLimit(error))
+                throw AgentError(message: Self.message(error), rateLimited: Self.isRateLimit(error),
+                                 contextOverflow: Self.isContextOverflow(error))
             }
 
         default: break
@@ -528,5 +531,9 @@ struct CodexTranslator {
         if let kind = info?.string, ["usageLimitExceeded", "rateLimitExceeded"].contains(kind) { return true }
         if info?["responseTooManyFailedAttempts"] != nil { return true }
         return AgentError.looksLikeRateLimit(message(error))
+    }
+
+    static func isContextOverflow(_ error: JSONValue?) -> Bool {
+        error?["codexErrorInfo"]?.string == "contextWindowExceeded" || AgentError.looksLikeContextOverflow(message(error))
     }
 }

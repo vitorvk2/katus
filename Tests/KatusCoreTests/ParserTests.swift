@@ -136,4 +136,63 @@ import Testing
         #expect(AgentError.looksLikeRateLimit("HTTP 429 Too Many Requests"))
         #expect(!AgentError.looksLikeRateLimit("file not found"))
     }
+
+    /// What Claude Code 2.1.296 sends while it compacts its context on its own.
+    @Test func claudeCompactingIsAStep() throws {
+        var p = ClaudeParser()
+        let lines = [
+            #"{"type":"system","subtype":"status","status":"compacting","session_id":"s1"}"#,
+            #"{"type":"system","subtype":"status","status":null,"session_id":"s1"}"#,
+            #"{"type":"system","subtype":"init","session_id":"s1"}"#,
+            #"{"type":"system","subtype":"compact_boundary","session_id":"s1","compact_metadata":{"trigger":"auto","pre_tokens":180000}}"#,
+            #"{"type":"user","isReplay":false,"isSynthetic":true,"message":{"role":"user","content":"This session is being continued"}}"#,
+        ]
+        var events: [AgentEvent] = []
+        for line in lines { events += try p.parse(line) }
+        #expect(events == [.tool(name: AgentEvent.compaction, detail: ""), .toolDone, .session("s1")])
+        // A boundary with no status before it still shows the step.
+        #expect(try p.parse(lines[3]) == [.tool(name: AgentEvent.compaction, detail: ""), .toolDone])
+    }
+
+    @Test func codexCompactionIsAStep() throws {
+        var t = CodexTranslator(turnID: "t1", cwd: "/repo")
+        let started = #"{"method":"item/started","params":{"item":{"type":"contextCompaction","id":"c1"},"threadId":"th","turnId":"t1"}}"#
+        let completed = #"{"method":"item/completed","params":{"item":{"type":"contextCompaction","id":"c1"},"threadId":"th","turnId":"t1"}}"#
+        #expect(try t.translate(try #require(JSONValue.parse(started))) == [.tool(name: AgentEvent.compaction, detail: "")])
+        #expect(try t.translate(try #require(JSONValue.parse(completed))) == [.toolDone])
+    }
+
+    @Test func agyStepsEndAndCheckpointsAreCompactions() throws {
+        var p = AgyParser()
+        let active = #"{"event":"step_update","step_update":{"step_index":4,"state":"ACTIVE","step_type":"checkpoint"}}"#
+        let done = #"{"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"checkpoint"}}"#
+        #expect(try p.parse(active) == [.tool(name: AgentEvent.compaction, detail: "")])
+        #expect(try p.parse(done) == [.toolDone])
+        #expect(try p.parse(done).isEmpty)
+        let shell = #"{"event":"step_update","step_update":{"step_index":5,"state":"DONE","step_type":"run_command","title":"ls"}}"#
+        #expect(try p.parse(shell) == [.tool(name: "run_command", detail: "ls"), .toolDone])
+    }
+
+    @Test func contextOverflowDetection() throws {
+        #expect(AgentError(message: "Prompt is too long").contextOverflow)
+        #expect(!AgentError(message: "file not found").contextOverflow)
+        #expect(!AgentError(message: "Prompt is too long", contextOverflow: false).contextOverflow)
+
+        var claude = ClaudeParser()
+        do {
+            _ = try claude.parse(#"{"type":"result","subtype":"success","is_error":true,"result":"Prompt is too long"}"#)
+            Issue.record("an error result should throw")
+        } catch let error as AgentError {
+            #expect(error.contextOverflow)
+        }
+
+        var codex = CodexTranslator(turnID: "t1", cwd: "/repo")
+        let failed = #"{"method":"turn/completed","params":{"turn":{"id":"t1","status":"failed","error":{"message":"too big","codexErrorInfo":"contextWindowExceeded"}}}}"#
+        do {
+            _ = try codex.translate(try #require(JSONValue.parse(failed)))
+            Issue.record("a failed turn should throw")
+        } catch let error as AgentError {
+            #expect(error.contextOverflow && !error.rateLimited)
+        }
+    }
 }

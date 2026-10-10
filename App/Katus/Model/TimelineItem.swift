@@ -68,9 +68,14 @@ extension TimelineItem {
 
     /// Where the drawn part starts when `chunks` chunks are shown, counting from the end. A chunk starts
     /// at a request when one is near, so a turn is not cut in half.
-    /// The first chunk ends at the latest compaction: what came before it is in its summary.
+    /// The first chunk ends at the latest compaction: what came before it is in its summary. One made
+    /// because a turn ran out of context keeps that turn's request in view.
     static func windowStart(_ items: [TimelineItem], chunks: Int) -> Int {
-        let compacted = items.lastIndex { $0.event.kind == .compact }
+        let compacted = items.lastIndex { $0.event.kind == .compact }.map { index in
+            items[index].event.data?["automatic"]?.bool == true
+                ? items[..<index].lastIndex { $0.event.kind == .input } ?? index
+                : index
+        }
         var start = items.count
         for chunk in 0..<max(1, chunks) {
             var spent = 0

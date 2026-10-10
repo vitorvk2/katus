@@ -134,7 +134,10 @@ struct LiveRenderer {
             Terminal.err(Terminal.dim("  · terminal \(state): \(event.text ?? "")") + "\n")
         case .compact:
             breakLine()
-            Terminal.err(Terminal.dim("  conversation compacted; the next turn starts from its summary") + "\n")
+            let note = event.data?["automatic"]?.bool == true
+                ? "the context ran out: conversation compacted, trying again from its summary"
+                : "conversation compacted; the next turn starts from its summary"
+            Terminal.err(Terminal.dim("  " + note) + "\n")
         case .input, .session, .usage, .status, .capsule, .run, .progress:
             break
         }

@@ -131,6 +131,14 @@ import Testing
         #expect(ClaudeChannel.isEcho(echo))
         #expect(!ClaudeChannel.isEcho(result))
     }
+
+    @Test func theSummaryOfACompactionIsNotAnEcho() throws {
+        // What Claude Code 2.1 sends when it compacts: the summary as a synthetic user message.
+        let summary = try #require(JSONValue.parse(#"{"type":"user","isReplay":false,"isSynthetic":true,"message":{"role":"user","content":"This session is being continued from a previous conversation"}}"#))
+        let echo = try #require(JSONValue.parse(#"{"type":"user","isReplay":true,"message":{"role":"user","content":"oi"}}"#))
+        #expect(!ClaudeChannel.isEcho(summary))
+        #expect(ClaudeChannel.isEcho(echo))
+    }
 }
 
 @Suite struct CompactionTests {

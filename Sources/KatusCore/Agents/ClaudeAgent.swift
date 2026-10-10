@@ -157,9 +157,13 @@ final class ClaudeChannel: @unchecked Sendable {
     private var answered = 0
     private var closed = false
 
-    /// A user message coming back from Claude, as opposed to the tool results it also sends as user messages.
+    /// A user message coming back from Claude, as opposed to the tool results it also sends as user messages
+    /// and the summary it adds when it compacts the conversation on its own. Counting that summary would
+    /// close the input before a message sent mid-turn was taken in.
     static func isEcho(_ json: JSONValue) -> Bool {
         guard json["type"]?.string == "user" else { return false }
+        if let replay = json["isReplay"]?.bool { return replay }
+        guard json["isSynthetic"]?.bool != true else { return false }
         let content = json["message"]?["content"]
         return !(content?.array ?? []).contains { $0["type"]?.string == "tool_result" }
     }
@@ -242,6 +246,12 @@ public struct ClaudeParser: LineParser, Sendable {
     private var sawDelta = false
     private var assistantText = ""
     private var finished = false
+    /// Claude says "compacting" when it starts folding its context, and draws a boundary once it is done.
+    private var compaction = CompactionState.idle
+
+    private enum CompactionState: Sendable {
+        case idle, running, ended
+    }
 
     public init() {}
 
@@ -249,7 +259,28 @@ public struct ClaudeParser: LineParser, Sendable {
         guard let json = JSONValue.parse(line) else { return [] }
         switch json["type"]?.string {
         case "system":
-            if json["subtype"]?.string == "init", let id = json["session_id"]?.string { return [.session(id)] }
+            switch json["subtype"]?.string {
+            case "init":
+                if let id = json["session_id"]?.string { return [.session(id)] }
+            case "status":
+                if json["status"]?.string == "compacting" {
+                    guard compaction != .running else { return [] }
+                    compaction = .running
+                    return [.tool(name: AgentEvent.compaction, detail: "")]
+                }
+                if compaction == .running {
+                    compaction = .ended
+                    return [.toolDone]
+                }
+            case "compact_boundary":
+                defer { compaction = .idle }
+                switch compaction {
+                case .running: return [.toolDone]
+                case .ended: return []
+                case .idle: return [.tool(name: AgentEvent.compaction, detail: ""), .toolDone]
+                }
+            default: break
+            }
         case "stream_event":
             let event = json["event"]
             if event?["type"]?.string == "message_start", sawDelta { return [.text("\n\n")] }

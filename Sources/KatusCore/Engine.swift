@@ -465,6 +465,8 @@ public actor Engine {
         var model: String?
         var effort: Effort?
         var allowFallback = true
+        /// A run whose conversation outgrows the agent's context is compacted and tried again, once.
+        var compactsOnOverflow = true
         var parent: String?
         var role: RunRole = .agent
         var id = Job.newID()
@@ -566,9 +568,39 @@ public actor Engine {
             retry.id = Job.newID()
             retry.resume = nil
             return try await runAgent(retry, jobID: jobID)
+        case .failure(let error as AgentError)
+            where error.contextOverflow && spec.compactsOnOverflow && !spec.delegated && !Task.isCancelled:
+            await record(Event(jobID: jobID, kind: .warning, destination: destination,
+                               text: "\(destination.rawValue) ran out of context; compacting the conversation and trying again",
+                               data: .object(["run": .string(run)])))
+            do {
+                _ = try await fold(job, focus: nil, automatic: true)
+            } catch {
+                Log.warn("compacting job \(jobID) after a context overflow failed: \(error.localizedDescription)")
+                throw error
+            }
+            var retry = spec
+            retry.prompt = Self.afterOverflow(spec.prompt)
+            retry.continuing = true
+            retry.compactsOnOverflow = false
+            retry.parent = run
+            retry.id = Job.newID()
+            retry.resume = nil
+            return try await runAgent(retry, jobID: jobID)
         case .failure(let error):
             throw error
         }
+    }
+
+    /// The request again, for a fresh session that starts from the summary of what was done so far.
+    static func afterOverflow(_ prompt: String) -> String {
+        """
+        Your previous attempt at this request ran out of context, so the conversation was compacted: its summary, \
+        including the work already done on this request, is in your instructions. Carry on from where it stopped \
+        without redoing finished work.
+
+        \(prompt)
+        """
     }
 
     /// Runs a CLI agent's turn next to a watchdog. An agent that prints nothing for `agentIdleMinutes`,
@@ -1154,20 +1186,29 @@ public actor Engine {
     public func compact(_ jobID: String, focus: String?) async throws -> String {
         guard runs[jobID] == nil else { throw KatusError("The job is running. Wait for it to finish, or stop it first.") }
         guard let job = try store.job(jobID) else { throw KatusError("job \(jobID) not found") }
-        let events = try store.events(of: jobID)
-        guard events.contains(where: { $0.kind == .reply }) else { throw KatusError("There is nothing to compact yet.") }
-        let work = Task { try await self.summarize(job, events: events, focus: focus) }
+        guard try store.events(of: jobID).contains(where: { $0.kind == .reply }) else {
+            throw KatusError("There is nothing to compact yet.")
+        }
+        let work = Task { try await self.fold(job, focus: focus, automatic: false) }
         // Held as the job's run while it works, so a new turn waits for it and stopping the job stops it.
         runs[jobID] = Task {
             await withTaskCancellationHandler { _ = try? await work.value } onCancel: { work.cancel() }
         }
         defer { runs[jobID] = nil }
-        let summary = try await work.value
-        try store.deleteSessions(jobID: jobID)
+        return try await work.value
+    }
+
+    /// Summarizes the conversation, drops the agents' sessions and records the summary for the next run
+    /// to start from. `automatic` when a run ran out of context and is tried again from it.
+    private func fold(_ job: Job, focus: String?, automatic: Bool) async throws -> String {
+        let events = try store.events(of: job.id)
+        let summary = try await summarize(job, events: events, focus: focus)
+        try store.deleteSessions(jobID: job.id)
         var data: [String: JSONValue] = ["events": .number(Double(events.count))]
         if let focus, !focus.isEmpty { data["focus"] = .string(focus) }
-        await record(Event(jobID: jobID, kind: .compact, text: summary, data: .object(data)))
-        update(jobID) { _ in }
+        if automatic { data["automatic"] = .bool(true) }
+        await record(Event(jobID: job.id, kind: .compact, text: summary, data: .object(data)))
+        update(job.id) { _ in }
         return summary
     }
 

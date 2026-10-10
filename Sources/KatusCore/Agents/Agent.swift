@@ -177,16 +177,22 @@ public enum AgentEvent: Sendable, Equatable {
     case usage(input: Int, output: Int, costUSD: Double?)
     case warning(String)
     case done(reply: String, structured: JSONValue?)
+
+    /// The step an agent reports, as a tool, while it compacts its own context to keep going.
+    public static let compaction = "compaction"
 }
 
 public struct AgentError: Error, LocalizedError, Sendable {
     public var message: String
     /// Quota or rate limit: the engine may retry on a fallback agent.
     public var rateLimited: Bool
+    /// The conversation outgrew the model's context: the engine may compact it and try again.
+    public var contextOverflow: Bool
 
-    public init(message: String, rateLimited: Bool = false) {
+    public init(message: String, rateLimited: Bool = false, contextOverflow: Bool? = nil) {
         self.message = message
         self.rateLimited = rateLimited
+        self.contextOverflow = contextOverflow ?? Self.looksLikeContextOverflow(message)
     }
 
     public var errorDescription: String? { message }
@@ -194,6 +200,13 @@ public struct AgentError: Error, LocalizedError, Sendable {
     public static func looksLikeRateLimit(_ text: String) -> Bool {
         let t = text.lowercased()
         return ["rate limit", "rate_limit", "usage limit", "quota", "429", "too many requests"].contains { t.contains($0) }
+    }
+
+    /// "Prompt is too long" from Claude, and the ways other models say the same.
+    public static func looksLikeContextOverflow(_ text: String) -> Bool {
+        let t = text.lowercased()
+        return ["prompt is too long", "context window", "context_length_exceeded", "maximum context length",
+                "input is too long"].contains { t.contains($0) }
     }
 }
 

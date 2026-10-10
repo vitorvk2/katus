@@ -32,6 +32,9 @@ struct CompactRow: View {
     }
 
     private var caption: String {
+        if event.data?["automatic"]?.bool == true {
+            return "The context ran out, so the request was tried again from this summary."
+        }
         if let focus = event.data?["focus"]?.string { return "The next message starts from this summary, focused on \(focus)." }
         return "The next message starts from this summary."
     }

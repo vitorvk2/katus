@@ -61,6 +61,7 @@ struct TurnActivity: Equatable {
         switch kind {
         case .choosing: "Choosing the agent"
         case .starting: "Starting \(destination?.displayName ?? "the agent")"
+        case .running(AgentEvent.compaction, _): "Compacting the conversation"
         case .running(let tool, _): tool == "Bash" || tool == "shell" ? "Running" : "Using \(tool)"
         case .thinking: "Thinking"
         case .writing: "Writing"

@@ -258,9 +258,9 @@ public final class Store: Sendable {
         for e in try events(of: jobID) {
             switch e.kind {
             case .compact:
-                // What came before a compaction lives on in its summary.
+                // What came before a compaction lives on in its summary. One made mid-turn, when the
+                // context ran out, leaves that turn's request waiting for its reply.
                 turns = []
-                pending = nil
             case .input: pending = e.text
             case .reply where e.data?["delegated"]?.bool != true:
                 if let input = pending {

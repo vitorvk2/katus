@@ -28,7 +28,9 @@ public struct AgyAgent: Agent {
 
 public struct AgyParser: LineParser, Sendable {
     private var announcedSteps: Set<Int> = []
+    private var finishedSteps: Set<Int> = []
     private var finished = false
+    private static let endedStates: Set<String> = ["DONE", "ERROR", "CANCELED", "INTERRUPTED", "HALTED", "CLEARED"]
 
     public init() {}
 
@@ -42,10 +44,18 @@ public struct AgyParser: LineParser, Sendable {
             let kind = step["step_type"]?.string ?? ""
             if kind == "agent_response" {
                 if let delta = step["text_delta"]?.string, !delta.isEmpty { return [.text(delta)] }
-            } else if kind != "user_input", let index = step["step_index"]?.int, !announcedSteps.contains(index) {
-                announcedSteps.insert(index)
-                let detail = step["title"]?.string ?? step["summary"]?.string ?? step["tool_name"]?.string ?? ""
-                return [.tool(name: kind, detail: String(detail.prefix(160)))]
+            } else if kind != "user_input", let index = step["step_index"]?.int {
+                var events: [AgentEvent] = []
+                if announcedSteps.insert(index).inserted {
+                    // A checkpoint is agy folding its context into a summary to keep going.
+                    let detail = step["title"]?.string ?? step["summary"]?.string ?? step["tool_name"]?.string ?? ""
+                    events.append(kind == "checkpoint" ? .tool(name: AgentEvent.compaction, detail: "")
+                                                       : .tool(name: kind, detail: String(detail.prefix(160))))
+                }
+                if let state = step["state"]?.string, Self.endedStates.contains(state), finishedSteps.insert(index).inserted {
+                    events.append(.toolDone)
+                }
+                return events
             }
         case "result":
             finished = true

@@ -6,8 +6,19 @@ struct ToolLine: View {
     let event: Event
 
     var body: some View {
+        if event.text == AgentEvent.compaction {
+            // The agent folded its own context to keep going; what it dropped lives on in its summary.
+            Label("\(event.destination?.displayName ?? "The agent") compacted its context", systemImage: "rectangle.compress.vertical")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        } else {
+            step
+        }
+    }
+
+    private var step: some View {
         let detail = event.data?["detail"]?.string ?? ""
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: Self.symbol(event.text ?? ""))
                 .foregroundStyle(.secondary)
                 .frame(width: 14)

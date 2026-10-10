@@ -137,6 +137,11 @@ conversation (a private job stays on this Mac); the agents' own sessions are dro
 message starts a fresh one from the summary. The timeline shows where it was compacted and opens
 from there; earlier messages are a click away.
 
+Claude, Codex and agy also compact their own context when it fills up, inside the same session;
+the timeline marks it and the activity line says so while it runs. When an agent runs out of
+context anyway ("Prompt is too long"), Katus compacts the conversation itself and tries the
+request again once, from the summary.
+
 ## Memory
 
 Agents share one long-term memory, reached through the `katus` MCP server that the engine
