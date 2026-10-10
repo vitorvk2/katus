@@ -660,6 +660,9 @@ public actor Engine {
             return
         }
         guard let changes = try? await worktrees.changes(worktree), !changes.isEmpty else { return }
+        // A turn that changed nothing new does not repeat the same summary.
+        let last = (try? store.events(of: jobID))?.last { $0.kind == .changes }
+        if last?.data?["action"]?.string == "changed", last?.text == changes.summary { return }
         await recordChanges(jobID, worktree: worktree, action: "changed", text: changes.summary, extra: [
             "files": .number(Double(changes.files.count)),
             "added": .number(Double(changes.added)),

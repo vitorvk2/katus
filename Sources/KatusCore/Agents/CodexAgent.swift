@@ -431,13 +431,32 @@ struct CodexTranslator {
         for shell in ["/bin/zsh -lc ", "/bin/bash -lc ", "/bin/sh -c ", "bash -lc ", "zsh -lc "] where wrapped.hasPrefix(shell) {
             var inner = String(wrapped.dropFirst(shell.count))
             if inner.count >= 2, inner.hasPrefix("\""), inner.hasSuffix("\"") {
-                inner = String(inner.dropFirst().dropLast()).replacingOccurrences(of: "\\\"", with: "\"")
+                inner = unescapeDoubleQuoted(String(inner.dropFirst().dropLast()))
             } else if inner.count >= 2, inner.hasPrefix("'"), inner.hasSuffix("'") {
                 inner = String(inner.dropFirst().dropLast())
             }
             return inner
         }
         return wrapped
+    }
+
+    /// Inside double quotes the shell only treats `\` before `$`, a backtick, `"` and `\` as an escape.
+    static func unescapeDoubleQuoted(_ text: String) -> String {
+        var result = ""
+        var escaping = false
+        for character in text {
+            if escaping {
+                if !"$`\"\\".contains(character) { result.append("\\") }
+                result.append(character)
+                escaping = false
+            } else if character == "\\" {
+                escaping = true
+            } else {
+                result.append(character)
+            }
+        }
+        if escaping { result.append("\\") }
+        return result
     }
 
     /// Backend errors often arrive as raw JSON; the human message is inside.

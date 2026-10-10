@@ -188,7 +188,7 @@ struct Show: AsyncParsableCommand {
                 let tool = event.data?["tool"]?.string ?? "tool"
                 print("\(time) ? \(tool): \(clip(event.text ?? "")) (\(state))")
             case .changes:
-                print("\(time)   · \(event.text ?? "") on \(event.data?["branch"]?.string ?? "")")
+                print("\(time)   · " + Terminal.changesLine(event))
             case .usage, .session, .text, .status, .capsule, .run:
                 continue
             }

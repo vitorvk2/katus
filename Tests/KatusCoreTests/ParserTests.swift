@@ -74,6 +74,12 @@ import Testing
         #expect(CodexTranslator.message(JSONValue.parse(#"{"message":"{\"error\":{\"message\":\"model not supported\"}}"}"#)) == "model not supported")
     }
 
+    @Test func codexCommandsLoseTheirShellWrapper() {
+        #expect(CodexTranslator.command(#"/bin/zsh -lc "printf '%s\\n' \"hi\" > a.txt""#) == #"printf '%s\n' "hi" > a.txt"#)
+        #expect(CodexTranslator.command("/bin/zsh -lc ls") == "ls")
+        #expect(CodexTranslator.command("git status") == "git status")
+    }
+
     @Test func codexApprovalsBecomeQuestions() throws {
         var t = CodexTranslator(turnID: "t1", cwd: "/repo")
         _ = try t.translate(try #require(JSONValue.parse(

@@ -28,6 +28,15 @@ enum Terminal {
         return f.string(from: date)
     }
 
+    /// "2 files, +3 −1 on katus/fix-x-1a2b" for a turn's changes; the plain text for merges and pull requests.
+    static func changesLine(_ event: Event) -> String {
+        let text = event.text ?? ""
+        guard event.data?["action"]?.string == "changed", let branch = event.data?["branch"]?.string else {
+            return text + (event.data?["url"]?.string.map { ": \($0)" } ?? "")
+        }
+        return "\(text) on \(branch)"
+    }
+
     static func decisionLine(_ event: Event) -> String {
         let data = event.data
         var parts = ["→ \(event.destination?.rawValue ?? "?")"]
@@ -93,8 +102,7 @@ struct LiveRenderer {
             }
         case .changes:
             breakLine()
-            let branch = event.data?["branch"]?.string ?? ""
-            Terminal.err(Terminal.dim("  · \(event.text ?? "") on \(branch)") + "\n")
+            Terminal.err(Terminal.dim("  · " + Terminal.changesLine(event)) + "\n")
         case .input, .session, .usage, .status, .capsule, .run:
             break
         }
