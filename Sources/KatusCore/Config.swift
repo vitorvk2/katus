@@ -132,7 +132,7 @@ public struct Config: Codable, Sendable {
         codex: CLI(binary: "~/.local/bin/codex", arguments: []),
         agy: CLI(binary: "~/.local/bin/agy", arguments: ["--sandbox", "--dangerously-skip-permissions"]),
         memory: Memory(
-            vault: Vault(name: "Notes", path: "~/Library/Mobile Documents/com~apple~CloudDocs/Obsidian/Notes",
+            vault: Vault(name: "Notes", path: "~/Library/Mobile Documents/iCloud~md~obsidian/Documents/Notes",
                          writable: ["memoria"], exclude: [".obsidian", ".trash", ".claude", "assets", "arquivo"]),
             proposeMemories: true,
             isolatedFolders: []
