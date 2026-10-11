@@ -118,7 +118,7 @@ public final class MCPServer: @unchecked Sendable {
         ]),
         .object([
             "name": .string("memory_read"),
-            "description": .string("Read a whole result, using its reference from memory_search: a vault note (Notes/memoria/Perfil.md), knowledge (knowledge/12) or a job (job/abc12345)."),
+            "description": .string("Read a whole result, using its reference from memory_search exactly as given: a vault note (<vault>/memoria/Perfil.md), knowledge (knowledge/12) or a job (job/abc12345)."),
             "inputSchema": schema(["reference": .object(["type": .string("string")])], required: ["reference"]),
         ]),
         .object([
