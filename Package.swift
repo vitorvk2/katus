@@ -20,6 +20,7 @@ let package = Package(
                 .product(name: "GRDB", package: "GRDB.swift"),
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
+            resources: [.copy("Telegram/Scripts")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .executableTarget(

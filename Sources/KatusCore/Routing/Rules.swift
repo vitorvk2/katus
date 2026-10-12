@@ -35,6 +35,20 @@ public enum Rules {
         return RuleAnalysis(text: text, forced: forced, isPrivate: isPrivate, tokens: estimateTokens(text))
     }
 
+    /// Exact greetings and connectivity checks should not boot a CLI or load its integrations.
+    /// Full-line matches keep real requests such as "teste a API" on the normal router.
+    static func isSmallTalk(_ text: String) -> Bool {
+        let phrases: Set<String> = ["oi", "oie", "ola", "alo", "e ai", "opa", "bom dia", "boa tarde", "boa noite",
+                                    "hello", "hi", "hey", "ping", "teste", "test", "obrigado", "obrigada", "valeu", "thanks"]
+        let lines = text.split(whereSeparator: \.isNewline)
+        guard !lines.isEmpty else { return false }
+        return lines.allSatisfy { line in
+            let normalized = line.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "pt_BR"))
+                .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            return phrases.contains(normalized)
+        }
+    }
+
     /// Rough token count (about 3.5 characters per token for Portuguese and code).
     public static func estimateTokens(_ text: String) -> Int {
         Int((Double(text.unicodeScalars.count) / 3.5).rounded(.up))

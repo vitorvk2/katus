@@ -3,6 +3,11 @@ import Foundation
 /// A conversation folded into a summary (`/compact`): the agents' own sessions are dropped, and the
 /// next turn starts a fresh one from the summary instead of carrying the whole history.
 enum Compaction {
+    static func destination(privateJob: Bool, available: Set<Destination>) -> Destination? {
+        let order: [Destination] = privateJob ? [.heavy, .local] : [.claude, .codex, .heavy, .local]
+        return order.first(where: available.contains)
+    }
+
     /// Characters of history a cloud model reads at most; the head and the tail are kept.
     static let limit = 400_000
 

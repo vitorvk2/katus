@@ -54,6 +54,7 @@ public final class EngineClient: @unchecked Sendable {
         case .waitDelegations: .seconds((request.timeout ?? 600) + 60)
         case .transcribe, .merge, .pullRequest, .discard, .delegate, .memorySearch, .changes: .seconds(300)
         case .compact: .seconds(900)
+        case .updateTelegram, .importTelegramHermes: .seconds(180)
         default: .seconds(60)
         }
     }

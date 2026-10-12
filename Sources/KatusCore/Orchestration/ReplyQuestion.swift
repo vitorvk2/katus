@@ -4,9 +4,9 @@ import FoundationModels
 /// Tells whether a reply ends by waiting on the user, with Apple Intelligence when it is there
 /// and a plain question mark at the end otherwise.
 enum ReplyQuestion {
-    static func asksTheUser(_ tail: String) async -> Bool {
+    static func asksTheUser(_ tail: String, usingApple: Bool = true) async -> Bool {
         let endsAsking = tail.hasSuffix("?") || tail.hasSuffix("?**") || tail.hasSuffix("?)")
-        guard AppleGatekeeper.isAvailable else { return endsAsking }
+        guard usingApple, AppleGatekeeper.isAvailable else { return endsAsking }
         do {
             let answer = DynamicGenerationSchema(name: "Answer", anyOf: ["yes", "no"])
             let schema = try GenerationSchema(root: DynamicGenerationSchema(name: "Verdict", properties: [

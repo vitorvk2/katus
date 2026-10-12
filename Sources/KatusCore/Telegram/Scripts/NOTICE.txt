@@ -1,0 +1,10 @@
+marked.js is the unmodified UMD distribution of Marked 18.1.1 (MIT).
+Source: https://github.com/markedjs/marked/tree/v18.1.1
+Package: https://registry.npmjs.org/marked/-/marked-18.1.1.tgz
+SHA-256 marked.js: b82b9334406d8bdd16b6236c08de1cb65b2a859873ca9503d9cc0b292ca3c12a
+License: MARKED-LICENSE.txt
+
+telegram-format.js uses Marked's lexer only. It emits a whitelist of Telegram tags,
+escapes all source HTML, and splits structured text before serializing each chunk.
+Loaded locally by JavaScriptCore; no npm install, runtime download or Node required.
+Standalone debugging: node telegram-format.js < input.md

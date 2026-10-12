@@ -59,7 +59,7 @@ public struct Turn: Sendable, Equatable {
 
 /// SQLite storage for jobs, events, routing decisions and native agent sessions.
 public final class Store: Sendable {
-    private let db: DatabasePool
+    let db: DatabasePool
 
     public init(path: URL = Paths.database) throws {
         var config = Configuration()
@@ -197,6 +197,42 @@ public final class Store: Sendable {
         migrator.registerMigration("v10-effort") { db in
             try db.alter(table: "job") { t in t.add(column: "effort", .text) }
             try db.alter(table: "schedule") { t in t.add(column: "effort", .text) }
+        }
+        migrator.registerMigration("v11-preferred-agent") { db in
+            try db.alter(table: "job") { t in t.add(column: "preferredDestination", .text) }
+        }
+        migrator.registerMigration("v12-telegram") { db in
+            try db.create(table: "telegramChannel") { t in
+                t.primaryKey("botID", .integer)
+                t.column("accountID", .integer).notNull()
+                t.column("jobID", .text).notNull()
+                t.column("offset", .integer).notNull().defaults(to: 0)
+                t.column("lastEventID", .integer).notNull().defaults(to: 0)
+            }
+            try db.create(table: "telegramInbox") { t in
+                t.column("botID", .integer).notNull()
+                t.column("updateID", .integer).notNull()
+                t.column("text", .text)
+                t.primaryKey(["botID", "updateID"])
+            }
+            try db.create(table: "telegramOutbox") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("botID", .integer).notNull()
+                t.column("text", .text).notNull()
+            }
+        }
+        migrator.registerMigration("v13-telegram-media") { db in
+            try db.alter(table: "telegramInbox") { t in
+                t.add(column: "media", .text)
+                t.add(column: "albumID", .text)
+                t.add(column: "receivedAt", .datetime)
+            }
+            try db.alter(table: "telegramOutbox") { t in
+                t.add(column: "file", .text)
+            }
+        }
+        migrator.registerMigration("v14-telegram-formatting") { db in
+            try db.alter(table: "telegramOutbox") { t in t.add(column: "html", .text) }
         }
         try migrator.migrate(db)
     }

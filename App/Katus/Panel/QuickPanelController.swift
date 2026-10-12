@@ -199,8 +199,9 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
             do {
                 let job = try await model.submit(text, continuing: continuing, destination: destination,
                                                  isPrivate: isPrivate, cwd: folder,
-                                                 setsEffort: destination?.takesEffort == true, effort: effort)
+                                                 setsEffort: destination?.takesEffort == true, effort: effort, setsDestination: true)
                 session.jobID = job.id
+                session.destination = job.preferredDestination
                 session.text = ""
                 session.context = []
             } catch {

@@ -10,7 +10,7 @@ struct CorrectionMenu: View {
         if let id = event.decisionID, let decision = model.decisions.first(where: { $0.id == id }) {
             Menu {
                 Section("This request should have gone to") {
-                    ForEach(Destination.allCases.filter { $0 != decision.destination }, id: \.self) { destination in
+                    ForEach(model.availableDestinations.filter { $0 != decision.destination }, id: \.self) { destination in
                         Button(destination.displayName) { model.correct(decision, to: destination) }
                     }
                 }

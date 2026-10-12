@@ -19,8 +19,12 @@ public enum Operation: String, Codable, Sendable {
     case resolveProposal
     case knowledge
     case forgetKnowledge
+    case setDestination
     case settings
     case updateAgents
+    case updateTelegram
+    case importTelegramHermes
+    case sendTelegramFile
     case setOpenRouterKey
     case approvals
     case answerApproval
@@ -90,6 +94,7 @@ public struct Request: Codable, Sendable {
     /// Continue the most recently updated job.
     public var continueLatest: Bool?
     public var destination: Destination?
+    public var setsDestination: Bool?
     public var isPrivate: Bool?
     public var cwd: String?
     /// Stream the job's events until it finishes.
@@ -116,6 +121,7 @@ public struct Request: Codable, Sendable {
     /// Proposal or knowledge id.
     public var itemID: Int64?
     public var agents: AgentSettings?
+    public var telegram: TelegramSettings?
     /// OpenRouter key for `setOpenRouterKey`; empty removes it.
     public var secret: String?
     public var approvalID: String?

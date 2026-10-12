@@ -40,7 +40,7 @@ struct RoutingLog: View {
 
             TableColumn("Correction") { decision in
                 Menu {
-                    ForEach(Destination.allCases.filter { $0 != decision.destination }, id: \.self) { destination in
+                    ForEach(model.availableDestinations.filter { $0 != decision.destination }, id: \.self) { destination in
                         Button(destination.displayName) { model.correct(decision, to: destination) }
                     }
                 } label: {

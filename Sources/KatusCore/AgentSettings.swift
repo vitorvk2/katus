@@ -17,6 +17,8 @@ public struct AgentSettings: Codable, Sendable, Equatable {
     public var transcription: OnDeviceModel = .apple
     /// The oMLX models (Gemma, embeddings). Off means Katus never calls oMLX, not even to check it.
     public var localModels = true
+    /// Apple may answer and summarize conversations, independently of routing and transcription.
+    public var appleConversations = true
     /// Code jobs in a git repository run in their own worktree instead of the user's checkout.
     public var worktrees = true
     /// Scheduled runs work inside a Docker container that sees only their folder, not the rest of the Mac.
@@ -42,6 +44,7 @@ public struct AgentSettings: Codable, Sendable, Equatable {
         gatekeeper = try c.decodeIfPresent(OnDeviceModel.self, forKey: .gatekeeper) ?? .apple
         transcription = try c.decodeIfPresent(OnDeviceModel.self, forKey: .transcription) ?? .apple
         localModels = try c.decodeIfPresent(Bool.self, forKey: .localModels) ?? true
+        appleConversations = try c.decodeIfPresent(Bool.self, forKey: .appleConversations) ?? true
         worktrees = try c.decodeIfPresent(Bool.self, forKey: .worktrees) ?? true
         sandboxSchedules = try c.decodeIfPresent(Bool.self, forKey: .sandboxSchedules) ?? true
         bridge = try c.decodeIfPresent(Bool.self, forKey: .bridge) ?? true
@@ -55,7 +58,7 @@ public struct AgentSettings: Codable, Sendable, Equatable {
         case .codex: codex
         case .agy: agy
         case .openrouter: openrouter
-        case .local, .heavy: true
+        case .local, .heavy: localModels || appleConversations
         }
     }
 
@@ -85,19 +88,23 @@ public struct AgentSettings: Codable, Sendable, Equatable {
 /// What the app shows in Settings. The key itself never leaves the engine.
 public struct SettingsInfo: Codable, Sendable, Equatable {
     public var agents: AgentSettings
+    public var availableDestinations: [Destination]?
     /// Last characters of the saved OpenRouter key, e.g. "…a1b2"; nil when there is none.
     public var openRouterKeyHint: String?
     /// The same for the token Claude uses in the sandbox (`claude setup-token`).
     public var claudeTokenHint: String?
     /// Why the sandbox bridge is not listening, when it should be.
     public var bridgeProblem: String?
+    public var telegram: TelegramInfo?
 
     public init(agents: AgentSettings, openRouterKeyHint: String? = nil, claudeTokenHint: String? = nil,
-                bridgeProblem: String? = nil) {
+                bridgeProblem: String? = nil, availableDestinations: [Destination]? = nil, telegram: TelegramInfo? = nil) {
         self.agents = agents
+        self.availableDestinations = availableDestinations
         self.openRouterKeyHint = openRouterKeyHint
         self.claudeTokenHint = claudeTokenHint
         self.bridgeProblem = bridgeProblem
+        self.telegram = telegram
     }
 }
 
@@ -106,6 +113,10 @@ public struct SettingsInfo: Codable, Sendable, Equatable {
 /// and each change would make macOS ask again for access to the item.
 public enum SecretStore {
     static var url: URL { Paths.base.appending(path: "secrets.json") }
+
+    public static func telegramToken() -> String? { secret("telegramToken") }
+
+    public static func setTelegramToken(_ token: String?) throws { try setSecret("telegramToken", token) }
 
     public static func openRouterKey() -> String? { secret("openrouterKey") }
 

@@ -17,6 +17,10 @@ public struct Submission: Codable, Sendable {
     public var scheduleID: String?
     /// The job's agents work in the sandbox (a new job only; a job keeps how it started).
     public var sandboxed = false
+    /// When set, nil destination explicitly restores automatic routing.
+    public var setsDestination: Bool?
+    /// Accepting a Telegram input and saving the job is atomic.
+    var telegramInputs: [TelegramInput]?
     /// When set, the job's effort becomes `effort` (nil goes back to the agents' own).
     public var setsEffort = false
     public var effort: ReasoningEffort?
@@ -118,6 +122,10 @@ public actor Engine {
     let bridge: SandboxBridge
     private var bridgeProblem: String?
     private var agentSettings: AgentSettings
+    var telegramInfo: TelegramInfo
+    var telegramTask: Task<Void, Never>?
+    var telegramGeneration = UUID()
+    var telegramUpdating = false
     private let startedAt = Date()
     private var runs: [String: Task<Void, Never>] = [:]
     private let worktrees: Worktrees
@@ -156,6 +164,7 @@ public actor Engine {
         self.openRouterURL = openRouterURL
         self.openRouterKey = openRouterKey
         self.agentSettings = AgentSettings.load()
+        self.telegramInfo = TelegramInfo(settings: config.telegram, tokenHint: SecretStore.hint(SecretStore.telegramToken()))
         self.agents = [
             .local: HTTPAgent(destination: .local, client: omlx, defaultModel: config.models.local),
             .heavy: HTTPAgent(destination: .heavy, client: omlx, defaultModel: config.models.heavy),
@@ -193,7 +202,7 @@ public actor Engine {
         Set(Destination.allCases.filter { destination in
             switch destination {
             case .openrouter: agentSettings.openrouter && openRouterKey != nil
-            case .local, .heavy: localModelsOn || AppleGatekeeper.isAvailable
+            case .local, .heavy: localModelsOn || (agentSettings.appleConversations && AppleGatekeeper.isAvailable)
             default: agentSettings.isEnabled(destination)
             }
         })
@@ -204,7 +213,8 @@ public actor Engine {
 
     public func settings() -> SettingsInfo {
         SettingsInfo(agents: agentSettings, openRouterKeyHint: SecretStore.hint(openRouterKey),
-                     claudeTokenHint: SecretStore.hint(SecretStore.claudeToken()), bridgeProblem: bridgeProblem)
+                     claudeTokenHint: SecretStore.hint(SecretStore.claudeToken()), bridgeProblem: bridgeProblem,
+                     availableDestinations: Destination.allCases.filter { available.contains($0) }, telegram: telegramInfo)
     }
 
     /// Applies at once; jobs already running keep the agent they started with.
@@ -321,6 +331,7 @@ public actor Engine {
     /// the engine is reinstalled): the turns end as cancelled, and the agents and terminals stop with
     /// everything they started, so nothing keeps working without its guard.
     public func shutdown(grace: Duration = .seconds(3)) async {
+        telegramTask?.cancel()
         for task in runs.values { task.cancel() }
         for task in delegationTasks.values { task.cancel() }
         let clock = ContinuousClock()
@@ -390,13 +401,41 @@ public actor Engine {
             if submission.setsEffort { job.effort = submission.effort }
             job.updatedAt = .now
         }
-        try store.save(job)
+        job.applyAgentChoice(destination: submission.destination, setsDestination: submission.setsDestination == true,
+                             text: submission.text)
+        let inputEvent = try store.saveSubmission(job, telegram: submission.telegramInputs, text: submission.text,
+                                                  attachments: submission.attachments)
         // The run is taken before anything suspends, so a second submit for the job is refused.
         let snapshot = job
         runs[job.id] = Task {
             await self.record(Event(jobID: snapshot.id, kind: .status, text: JobStatus.running.rawValue))
+            if let inputEvent { await self.hub.publish(inputEvent) }
             await self.runTurn(snapshot, submission)
         }
+        return job
+    }
+
+    public func isRunning(_ jobID: String) -> Bool { runs[jobID] != nil }
+
+    /// The main agent can send an explicitly exported file only to this channel's configured owner.
+    public func sendTelegramFile(path: String, caption: String, jobID: String, run: String) throws -> String {
+        guard telegramInfo.settings.enabled, let channel = try store.telegramChannel(for: jobID),
+              channel.botID == telegramInfo.settings.botID, channel.accountID == telegramInfo.settings.accountID,
+              mainRuns[jobID] == run, try store.job(jobID)?.deletedAt == nil else {
+            throw KatusError("File delivery is available only to the active main agent of the enabled Telegram conversation.")
+        }
+        let staged = try TelegramFiles.stage(URL(fileURLWithPath: path), exports: TelegramFiles.exports(jobID: jobID),
+                                            outbox: Paths.base.appending(path: "telegram-outbox"))
+        do { try store.enqueueTelegramFile(staged, caption: caption, botID: channel.botID) }
+        catch { TelegramFiles.removeStaged(staged); throw error }
+        return "File queued for delivery to the owner of this Telegram conversation: \(staged.lastPathComponent)."
+    }
+
+    @discardableResult
+    public func setDestination(_ destination: Destination?, jobID: String) throws -> Job {
+        guard var job = try store.job(jobID) else { throw KatusError("job not found") }
+        job.preferredDestination = destination
+        try store.save(job)
         return job
     }
 
@@ -476,12 +515,14 @@ public actor Engine {
             text += "\n\n" + attachments.map { "Attached: \($0)" }.joined(separator: "\n")
         }
         var analysis = Rules.analyze(text)
-        if let forced = submission.destination { analysis.forced = forced }
+        if let forced = analysis.forced ?? submission.destination ?? start.preferredDestination { analysis.forced = forced }
         let jobID = start.id
         let isPrivate = start.isPrivate || analysis.isPrivate
         if isPrivate != start.isPrivate { update(jobID) { $0.isPrivate = true } }
-        await record(Event(jobID: jobID, kind: .input, text: analysis.text,
-                           data: .object(["tokens": .number(Double(analysis.tokens))])))
+        if submission.telegramInputs == nil {
+            await record(Event(jobID: jobID, kind: .input, text: analysis.text,
+                               data: .object(["tokens": .number(Double(analysis.tokens))])))
+        }
 
         let continuing = submission.isNew ? nil : start
         let corrections = (try? store.corrections()) ?? []
@@ -504,10 +545,16 @@ public actor Engine {
         var reply = ""
         var handledBy = route.destination
         do {
+            guard !isPrivate || !route.destination.isCloud else {
+                throw KatusError("This conversation is private. Enable a local conversation agent in Settings to continue.")
+            }
+            guard pool.contains(route.destination) else {
+                throw KatusError("No enabled agent can answer this request. Enable a conversation agent in Settings.")
+            }
             if route.destination.isCLI { try await prepareWorktree(jobID) }
             // A job the conductor led keeps its conductor when Claude would take the next turn anyway.
             let orchestrated = route.destination == .conductor
-                || (route.destination == .claude && continuing != nil && wasOrchestrated(jobID))
+                || (route.destination == .claude && analysis.forced == nil && continuing != nil && wasOrchestrated(jobID))
             var spec = RunSpec(destination: orchestrated ? .claude : route.destination, prompt: analysis.text,
                                continuing: !submission.isNew)
             if orchestrated {
@@ -556,7 +603,7 @@ public actor Engine {
     /// the app flags the job and the user can answer from a notification.
     private func noteQuestion(in reply: String, jobID: String, destination: Destination) async {
         let tail = String(reply.trimmingCharacters(in: .whitespacesAndNewlines).suffix(700))
-        guard tail.contains("?"), await ReplyQuestion.asksTheUser(tail) else { return }
+        guard tail.contains("?"), await ReplyQuestion.asksTheUser(tail, usingApple: agentSettings.appleConversations) else { return }
         await record(Event(jobID: jobID, kind: .question, destination: destination, text: ReplyQuestion.question(in: tail),
                            data: .object(["state": .string("reply")])))
     }
@@ -574,6 +621,7 @@ public actor Engine {
     /// Local work runs on oMLX, or on Apple Intelligence when local models are off.
     private func agent(for destination: Destination) -> (any Agent)? {
         guard destination == .local || destination == .heavy, !localModelsOn else { return agents[destination] }
+        guard agentSettings.appleConversations else { return nil }
         return AppleAgent(destination: destination)
     }
 
@@ -628,9 +676,18 @@ public actor Engine {
             throw KatusError("no agent for \(destination.rawValue)")
         }
         let session = spec.resume ?? (spec.continuing && !spec.delegated ? (try? store.session(jobID: jobID, destination: destination)) ?? nil : nil)
+        let lightweight = !destination.isCLI && Rules.isSmallTalk(spec.prompt)
         var system = config.profile
+        if try store.telegramChannel(for: jobID) != nil {
+            let exports = TelegramFiles.exports(jobID: jobID)
+            try FileManager.default.createDirectory(at: exports, withIntermediateDirectories: true)
+            system += "\n\nThis conversation is on Telegram. Incoming files are listed as Attached paths; open them to inspect their contents. "
+                + "Voice/audio messages may include a transcript. To send a file back, save it inside \(exports.path) "
+                + "and call telegram_send_file with its absolute path and optional caption. Do not merely print a local path. "
+                + "Only the main agent can send files. Delivery goes only to the configured owner. Maximum upload: 50 MB per file."
+        }
         var history: [ChatMessage] = []
-        if spec.continuing && session == nil && !spec.delegated {
+        if spec.continuing && session == nil && !spec.delegated && !lightweight {
             // Another agent had this job, or it was compacted: hand over the summary and the capsule
             // (and recent turns for chat models).
             if let summary = (try? store.lastEvent(of: jobID, kind: .compact))??.text {
@@ -662,7 +719,7 @@ public actor Engine {
         var tools: KatusTools?
         var toolbox: KatusToolbox?
         var bridgeToken: String?
-        if let binary = katusBinary {
+        if !lightweight, let binary = katusBinary {
             if destination == .claude || destination == .codex || destination == .agy {
                 if !sandboxed {
                     tools = KatusTools(binary: binary, jobID: jobID, run: spec.id, orchestrator: spec.role == .conductor)
@@ -1382,7 +1439,7 @@ public actor Engine {
             await withTaskCancellationHandler { _ = try? await work.value } onCancel: { work.cancel() }
         }
         defer { runs[jobID] = nil }
-        return try await work.value
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
 
     /// Summarizes the conversation, drops the agents' sessions and records the summary for the next run
@@ -1399,19 +1456,20 @@ public actor Engine {
         return summary
     }
 
-    /// Claude (Sonnet) reads the conversation; a private job stays on this Mac, with less of it.
+    /// Use an enabled summarizer; private jobs stay on this Mac.
     private func summarize(_ job: Job, events: [Event], focus: String?) async throws -> String {
-        let destination: Destination = job.isPrivate ? .heavy : .claude
-        guard available.contains(destination), let agent = agent(for: destination) else {
+        guard let destination = Compaction.destination(privateJob: job.isPrivate, available: available),
+              let agent = agent(for: destination) else {
             throw KatusError(job.isPrivate ? "Compacting a private job needs a model on this Mac."
-                                           : "Compacting needs Claude turned on in Settings.")
+                                           : "Compacting needs Claude, Codex or an on-device model enabled.")
         }
-        let limit = job.isPrivate ? (localModelsOn ? 60_000 : 14_000) : Compaction.limit
+        let limit = destination.isCloud ? Compaction.limit : (localModelsOn ? 60_000 : 14_000)
         let lifetime = AgentLifetime()
         let request = AgentRequest(
             prompt: Compaction.instructions(focus: focus) + "\n\n<conversation>\n"
                 + Compaction.transcript(events, limit: limit) + "\n</conversation>",
-            cwd: try workingDirectory(job), model: job.isPrivate ? nil : "sonnet", noTools: true, lifetime: lifetime)
+            cwd: try workingDirectory(job), model: destination == .claude ? "sonnet" : config.model(for: destination),
+            noTools: true, review: { _ in .denied("Summarization only; do not use tools.") }, lifetime: lifetime)
         return try await gated(destination, delegated: false, lifetime: lifetime) {
             var summary = ""
             for try await event in agent.run(request) {
@@ -1766,7 +1824,7 @@ public actor Engine {
     private func refreshCapsule(jobID: String, request: String, reply: String, destination: Destination) async {
         guard let job = try? store.job(jobID) else { return }
         do {
-            guard localModelsOn || AppleGatekeeper.isAvailable else { return }
+            guard localModelsOn || (agentSettings.appleConversations && AppleGatekeeper.isAvailable) else { return }
             let (title, capsule) = try await capsules.update(previous: job.capsule, request: request,
                                                              reply: reply, destination: destination, onApple: !localModelsOn)
             update(jobID) {

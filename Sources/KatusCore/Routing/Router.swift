@@ -52,7 +52,7 @@ public struct Router: Sendable {
     }
 
     /// Closest available stand-in for a destination that is turned off or not configured.
-    /// The local models are always available, so every chain ends somewhere.
+    /// Prefer the nearest stand-in, then any enabled destination. The engine handles an empty pool.
     public static func substitute(_ destination: Destination, available: Set<Destination>) -> Destination {
         let chain: [Destination] = switch destination {
         case .claude: [.agy, .heavy]
@@ -63,7 +63,8 @@ public struct Router: Sendable {
         case .local: [.openrouter, .agy, .claude]
         case .heavy: [.claude, .agy]
         }
-        return chain.first { available.contains($0) } ?? .heavy
+        return chain.first { available.contains($0) }
+            ?? Destination.allCases.first { available.contains($0) } ?? .heavy
     }
 
     public func route(
@@ -81,6 +82,11 @@ public struct Router: Sendable {
         let isPrivate = analysis.isPrivate || privateJob
         let large = analysis.tokens > routing.gatekeeperTokenLimit
 
+        if isPrivate && !available.contains(.local) && !available.contains(.heavy) {
+            return Route(destination: .local, stage: .rule, confidence: nil,
+                         reason: "private conversation needs an enabled local agent", latencyMs: elapsed())
+        }
+
         if let forced = analysis.forced {
             if isPrivate && forced.isCloud {
                 let local: Destination = large ? .heavy : .local
@@ -95,10 +101,15 @@ public struct Router: Sendable {
             return Route(destination: forced, stage: .rule, confidence: nil, reason: "forced with @\(forced.rawValue)", latencyMs: elapsed())
         }
 
+        if available.contains(.local), Rules.isSmallTalk(analysis.text) {
+            return Route(destination: .local, stage: .rule, confidence: nil,
+                         reason: "greeting or connectivity check stays on this Mac", latencyMs: elapsed())
+        }
+
         if large {
             var destination: Destination = isPrivate ? .heavy : .conductor
             var reason = "large input (~\(analysis.tokens) tokens) skips the gatekeeper"
-            if !available.contains(destination) {
+            if !available.contains(destination) && !isPrivate {
                 destination = Self.substitute(destination, available: available)
                 reason += "; the conductor is off"
             }
@@ -132,7 +143,7 @@ public struct Router: Sendable {
         } catch {
             // Without the gatekeeper, private work still stays on the Mac; the rest goes to the conductor.
             let preferred: Destination = isPrivate ? .heavy : .conductor
-            let destination = available.contains(preferred) ? preferred : Self.substitute(preferred, available: available)
+            let destination = isPrivate || available.contains(preferred) ? preferred : Self.substitute(preferred, available: available)
             return Route(destination: destination, stage: .fallback, confidence: nil,
                          reason: "gatekeeper unavailable: \(error.localizedDescription)", latencyMs: elapsed())
         }

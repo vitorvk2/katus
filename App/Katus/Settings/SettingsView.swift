@@ -3,6 +3,7 @@ import SwiftUI
 enum SettingsTab: String {
     case general
     case agents
+    case telegram
     case safety
     case engine
 }
@@ -21,6 +22,9 @@ struct SettingsView: View {
             }
             Tab("Safety", systemImage: "lock.shield", value: .safety) {
                 SafetySettings()
+            }
+            Tab("Telegram", systemImage: "paperplane", value: .telegram) {
+                TelegramSettingsPane()
             }
             Tab("Engine", systemImage: "cpu", value: .engine) {
                 EngineSettings()

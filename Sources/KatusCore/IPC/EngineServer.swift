@@ -176,6 +176,11 @@ public final class EngineServer: @unchecked Sendable {
             try await engine.memory.forget(knowledge: id)
             try await connection.write(Response(kind: .ok))
 
+        case .setDestination:
+            var r = Response(kind: .ok)
+            r.job = try await engine.setDestination(request.destination, jobID: resolve(request.jobID))
+            try await connection.write(r)
+
         case .settings:
             var r = Response(kind: .ok)
             r.settings = await engine.settings()
@@ -184,6 +189,27 @@ public final class EngineServer: @unchecked Sendable {
         case .updateAgents:
             guard let agents = request.agents else { throw KatusError("updateAgents needs agents") }
             try await engine.updateAgents(agents)
+            var r = Response(kind: .ok)
+            r.settings = await engine.settings()
+            try await connection.write(r)
+
+        case .updateTelegram:
+            guard let telegram = request.telegram else { throw KatusError("updateTelegram needs telegram") }
+            try await engine.updateTelegram(telegram, token: request.secret)
+            var r = Response(kind: .ok)
+            r.settings = await engine.settings()
+            try await connection.write(r)
+
+        case .sendTelegramFile:
+            guard let path = request.path, let jobID = request.jobID, let run = request.runID else {
+                throw KatusError("sendTelegramFile needs path, jobID and runID")
+            }
+            var r = Response(kind: .ok)
+            r.text = try await engine.sendTelegramFile(path: path, caption: request.text ?? "", jobID: jobID, run: run)
+            try await connection.write(r)
+
+        case .importTelegramHermes:
+            try await engine.importTelegramHermes()
             var r = Response(kind: .ok)
             r.settings = await engine.settings()
             try await connection.write(r)
@@ -514,6 +540,7 @@ public final class EngineServer: @unchecked Sendable {
             var submission = Submission(text: text, jobID: jobID, isNew: isNew, destination: request.destination,
                                         isPrivate: request.isPrivate ?? false, cwd: request.cwd,
                                         projectID: request.projectID, attachments: request.attachments)
+            submission.setsDestination = request.setsDestination
             submission.setsEffort = request.setsEffort ?? false
             submission.effort = request.jobEffort
             job = try await engine.submit(submission)

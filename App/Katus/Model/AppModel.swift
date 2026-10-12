@@ -29,6 +29,9 @@ final class AppModel {
     private(set) var knowledge: [Knowledge] = []
     /// Agent switches and whether an OpenRouter key is saved.
     private(set) var settings: SettingsInfo?
+    var availableDestinations: [Destination] {
+        settings?.availableDestinations ?? Destination.allCases.filter { settings?.agents.isEnabled($0) == true }
+    }
     /// Stored events per job. Streamed text is not stored; it lives in `liveReply` until the reply lands.
     private(set) var timelines: [String: [Event]] = [:]
     /// Agents waiting for the user's permission, oldest first.
@@ -481,12 +484,13 @@ final class AppModel {
     @discardableResult
     func submit(_ text: String, continuing jobID: String? = nil, destination: Destination? = nil,
                 isPrivate: Bool = false, cwd: String? = nil, projectID: String? = nil, attachments: [String]? = nil,
-                setsEffort: Bool = false, effort: ReasoningEffort? = nil) async throws -> Job {
+                setsEffort: Bool = false, effort: ReasoningEffort? = nil, setsDestination: Bool = false) async throws -> Job {
         var request = Request(op: .submit)
         request.projectID = projectID
         request.text = text
         request.jobID = jobID
         request.destination = destination
+        request.setsDestination = setsDestination
         request.isPrivate = isPrivate
         request.cwd = cwd
         request.follow = false
@@ -498,6 +502,13 @@ final class AppModel {
         guard let job = try await link.call(request).job else { throw KatusError("the engine did not start a job") }
         upsert(job)
         return job
+    }
+
+    func setDestination(_ destination: Destination?, jobID: String) async throws {
+        var request = Request(op: .setDestination)
+        request.jobID = jobID
+        request.destination = destination
+        if let job = try await link.call(request).job { upsert(job) }
     }
 
     func cancel(_ id: String) {
@@ -575,6 +586,21 @@ final class AppModel {
     }
 
     // MARK: Settings
+
+    func refreshSettings() async {
+        await refresh(.settings)
+    }
+
+    func updateTelegram(_ telegram: TelegramSettings, token: String? = nil) async throws {
+        var request = Request(op: .updateTelegram)
+        request.telegram = telegram
+        request.secret = token
+        settings = try await link.call(request).settings
+    }
+
+    func importTelegramHermes() async throws {
+        settings = try await link.call(Request(op: .importTelegramHermes)).settings
+    }
 
     func updateAgents(_ agents: AgentSettings) {
         Task {

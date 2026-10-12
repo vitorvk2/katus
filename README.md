@@ -32,6 +32,15 @@ Rate limits fall back automatically: Claude → Claude via `agy`, Codex → Clau
 
 - Every invocation starts a **new job with empty context**.
 - `katus -c` continues the latest job, `katus -t <id>` a specific one.
+- Choosing an agent (in the app, with `--agent`, or with `@codex` and the other aliases) pins it to that
+  conversation until you choose another one or **Automatic** (`--agent automatic`). Automatic routing
+  and quota fallbacks do not overwrite the saved choice.
+- Agent menus show only destinations enabled and usable in Settings, including the conductor following
+  Claude's switch and local destinations backed by oMLX or Apple Intelligence.
+  **Settings > Agents > Apple Intelligence > Block Apple Intelligence in conversations** independently disables Apple's
+  replies, compaction, capsules and reply analysis. Routing, permission checks and transcription
+  remain available. With oMLX also off, local destinations disappear from the pickers and routing;
+  private conversations wait for a local agent instead of falling back to the cloud.
 - The same agent continuing a job resumes its native session (`claude --resume`, a Codex thread, `agy --conversation`).
 - A different agent receives the job **capsule**: a short living summary the local model rewrites after every turn.
 
@@ -183,8 +192,8 @@ latest CLIs.
 ### Compacting
 
 A long conversation can be folded into a summary: type `/compact` in its composer (or
-`/compact <what to focus on>`), or run `katus compact <job>`. Claude writes the summary from the
-conversation (a private job stays on this Mac); the agents' own sessions are dropped and the next
+`/compact <what to focus on>`), or run `katus compact <job>`. An enabled summarizer writes the summary from the
+conversation (Claude, then Codex, then an on-device model; a private job stays on this Mac); the agents' own sessions are dropped and the next
 message starts a fresh one from the summary. The timeline shows where it was compacted and opens
 from there; earlier messages are a click away.
 
@@ -192,6 +201,122 @@ Claude, Codex and agy also compact their own context when it fills up, inside th
 the timeline marks it and the activity line says so while it runs. When an agent runs out of
 context anyway ("Prompt is too long"), Katus compacts the conversation itself and tries the
 request again once, from the summary.
+
+## Telegram
+
+The engine can receive and send **text and files** through a Telegram bot, even with the app closed.
+It accepts exactly one numeric account ID, only in that account's private chat: the sender ID and
+chat ID must both match, and bot senders, groups, channel posts and other users are silently ignored.
+Photos, documents, videos, video notes, animations, stickers, audio and voice notes are accepted.
+Other message types (such as contacts and locations) get an explanatory notice. The bot token stays in `secrets.json` (0600), never in the
+repository or IPC settings responses.
+
+Incoming files are downloaded only after checking the owner, with a **20 MB per-file** limit.
+The original filename and caption are kept; photos use the largest available size. Albums wait for
+one quiet second and arrive as one turn. Media captions are never executed as channel commands.
+Files remain in the job's `telegram/incoming` folder and appear as attachments in the app, using
+the same CLI-agent attachment flow as files added in the composer. Interpretation depends on the
+chosen agent's tools and supported formats; the channel does not claim to inspect file contents itself.
+
+Voice notes and audio of up to **10 minutes** are converted by `ffmpeg` to 16 kHz mono WAV and passed
+to the existing transcription service. Install `ffmpeg` on the Mac if it is missing (`brew install ffmpeg`).
+The transcript accompanies the original file. If conversion/transcription is unavailable, or the audio
+is longer, the original still reaches the agent with an explanatory note. Blocking Apple conversations
+continues to apply; transcription uses its separate setting.
+
+The main agent can return files using `telegram_send_file`, saving them first in the job's
+`telegram/exports` folder. Only the current enabled Telegram job can send, and the destination is
+always its configured owner. A snapshot enters the durable outbox and stays until Telegram confirms
+delivery. Supported images/audio/video display natively; other files, or rejected native formats,
+are sent as documents. The limit is **50 MB per file** (photos over 10 MB are sent as documents).
+These limits follow the hosted [Telegram Bot API](https://core.telegram.org/bots/api#sending-files).
+
+**Settings > Telegram** controls the channel without restarting the engine: enable/disable, bot ID,
+owner account ID, replace/remove the masked token, import from Hermes and set compaction intervals.
+The connection state and latest problem appear there. Save applies credential/interval edits;
+the enable switch applies immediately (and saves the entered credentials when enabling).
+Disabling pauses sending and receiving while keeping the conversation and pending messages.
+Removing the token also disables the channel. Importing keeps the current enabled/disabled state.
+An existing bot's owner cannot be changed, so pending messages never go to another account.
+
+To reuse the bot and sole allowed account already configured in Hermes:
+
+```sh
+katus telegram import-hermes                 # reads ~/.hermes/.env and verifies getMe + getWebhookInfo
+katus telegram status                        # configuration only; never prints the token
+katus install                                # restart the engine with the new configuration
+```
+
+Stop Hermes's gateway before starting Katus's Telegram channel: the Bot API allows only one polling
+consumer per bot. Katus reports conflicts and retries; it does not disable Hermes or remove an
+existing webhook. The importer refuses wildcard, username or multiple-user allowlists. A different
+Hermes file can be supplied with `--file /path/to/.env`.
+
+All messages go to **one active Katus job named Telegram**, persisted across engine restarts. `/new`
+switches to a fresh job with empty context, keeping the selected agent and workspace preferences.
+It cancels the previous execution, closes earlier queued inputs (recording them in the old history),
+and removes unsent replies/files from that conversation. Later inputs go to the new job. The old
+conversation stays saved in Katus. Rotation and acknowledgement are atomic, so retrying the same
+Telegram update or restarting the engine cannot create extra conversations.
+Incoming text and media
+gets an immediate receipt (with a queue notice when busy), and the bot shows typing while working.
+Normal messages queue while a turn or compaction runs; consecutive queued texts are combined into
+one turn, preserving their content and order without crossing slash commands, agent switches or
+media. In automatic mode, simple greetings and connectivity checks use an enabled local agent directly,
+avoiding CLI startup and integration loading. Apple's conversation switch and explicit agent choices
+still take priority.
+Updates and the receiving cursor are saved in SQLite before
+acknowledgement; accepting a turn saves its input and removes it from the queue in one transaction.
+Replies and approval/question notices use a durable outgoing queue, split into chunks within
+Telegram's message limit, with retries for network errors and rate limits. Delivery is at least once:
+if Telegram accepted a message but its response was lost, retrying can duplicate that chunk.
+Outgoing Markdown is converted locally by `Sources/KatusCore/Telegram/Scripts/telegram-format.js`
+to the Telegram Bot API's supported HTML subset (`parse_mode: HTML`). Headings, emphasis, links,
+lists, quotes and code are preserved; tables become fixed-width text and source HTML is escaped.
+The script splits the rendered text at 4000 UTF-16 units, preserving emoji and closing/reopening
+formatting in every chunk. HTML and plain-text fallback are persisted together, so retries never
+reparse a partial code block. Media captions use the same conversion and a 1024-unit rendered limit.
+If Telegram rejects the entities, delivery retries once as plain text. Legacy queued messages remain
+plain text. The bundled Marked lexer and converter run in JavaScriptCore without a model call,
+Node installation or runtime downloads; `katus install` copies their resource bundle beside the CLI.
+For standalone debugging: `node Sources/KatusCore/Telegram/Scripts/telegram-format.js < message.md`.
+Formatting reference: [Telegram HTML style](https://core.telegram.org/bots/api#html-style).
+A turn interrupted by an engine restart stays recorded as interrupted, rather than executing twice.
+Deleting the job pauses incoming work while it is in Recently Deleted; restore it to continue.
+
+In the bot's private chat:
+
+- `/start` or `/help`: show commands.
+- `/new`: start a fresh conversation immediately, retaining the agent and saving the old history.
+- `/agent`: list available agents; `/agent codex` pins one, `/agent automatic` restores routing.
+- `/compact [focus]`: use the same compaction flow as the app, after the current turn.
+- `/status`: show the job, selected agent and whether it is running.
+- `/stop`: cancel the current turn (queued messages remain).
+- `/approve ID` or `/deny ID`: answer a permission request from this job only.
+- `/answer ID text`: answer an agent question. Multiple questions use a JSON object keyed by question.
+
+The engine also compacts automatically when idle after **20 replies or 360 minutes**, whichever
+comes first; the time limit requires at least two replies since the last compaction. Manual compaction
+resets the same counters. A failed automatic attempt leaves the conversation and queued messages
+intact, with a five-minute retry delay. Edit these in Settings > Telegram, or directly in `config.json`
+(direct file edits require an engine restart):
+
+```json
+{
+  "telegram": {
+    "enabled": true,
+    "botID": 123456789,
+    "accountID": 987654321,
+    "compactEveryTurns": 20,
+    "compactAfterMinutes": 360
+  }
+}
+```
+
+The IDs above are examples; the importer writes the actual IDs locally. Set a compaction limit to
+`0` to disable that limit, or `enabled` to `false` to stop the channel. Existing channels refuse a
+changed owner ID, so earlier queued replies cannot be redirected to a different account.
+Protocol reference: [Telegram Bot API](https://core.telegram.org/bots/api).
 
 ## Memory
 

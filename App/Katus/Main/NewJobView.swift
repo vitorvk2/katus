@@ -45,7 +45,9 @@ struct NewJobView: View {
                 if destination?.takesEffort == true {
                     EffortPicker(effort: $effort)
                 }
-                DeskToggle(destination: $destination)
+                if model.availableDestinations.contains(.conductor) {
+                    DeskToggle(destination: $destination)
+                }
                 PrivacyToggle(isPrivate: $isPrivate)
                 FolderPicker(folder: $folder)
                 ProjectPicker(project: $project)

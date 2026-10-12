@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import KatusCore
 
@@ -65,5 +66,27 @@ import Testing
         let long = "- **Goal:** " + String(repeating: "a", count: 5000)
         let (_, capsule) = try CapsuleWriter.checked(title: "Corrigir paginação", capsule: long)
         #expect(capsule.count <= CapsuleWriter.capsuleLimit + 10)
+    }
+}
+
+@Suite struct SmallTalkRoutingTests {
+    @Test func greetingsAreExactMatches() {
+        for text in ["Oi!", "Olá", "Oie", "TESTE", "Ping?", "Oi\n\nTeste", "Obrigado."] {
+            #expect(Rules.isSmallTalk(text))
+        }
+        for text in ["teste a API", "Oi, preciso corrigir um bug", "teste\nexecute npm test", "", "tete"] {
+            #expect(!Rules.isSmallTalk(text))
+        }
+    }
+
+    @Test func greetingsBypassTheGatekeeperWithoutOverridingAnExplicitAgent() async {
+        let router = Router(routing: Config.defaults.routing,
+                            gatekeeper: Gatekeeper(client: OpenAIClient(baseURL: URL(string: "http://127.0.0.1:1")!, apiKey: nil), model: "none"))
+        let route = await router.route(Rules.analyze("Teste"), privateJob: false, continuing: nil,
+                                       corrections: [], available: [.local, .agy])
+        #expect(route.destination == .local && route.stage == .rule)
+        let forced = await router.route(Rules.analyze("@agy Teste"), privateJob: false, continuing: nil,
+                                        corrections: [], available: [.local, .agy])
+        #expect(forced.destination == .agy)
     }
 }

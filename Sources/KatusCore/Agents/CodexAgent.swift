@@ -15,7 +15,7 @@ public struct CodexAgent: Agent {
 
     public func run(_ request: AgentRequest) -> AsyncThrowingStream<AgentEvent, Error> {
         AsyncThrowingStream { continuation in
-            let arguments = ["app-server"] + settings.overrides + (request.tools.map(Self.overrides) ?? [])
+            let arguments = ["app-server"] + settings.overrides + (request.noTools ? [] : request.tools.map(Self.overrides) ?? [])
             let client: CodexClient
             do {
                 let sandbox = request.sandbox
@@ -64,9 +64,15 @@ public struct CodexAgent: Agent {
         // Sandbox, policy and folder go again on every resume; otherwise a thread comes back read-only.
         var thread: [String: JSONValue] = [
             "cwd": .string(request.cwd.path),
-            "sandbox": .string(settings.sandbox),
-            "approvalPolicy": .string(settings.approvalPolicy),
+            "sandbox": .string(request.noTools ? "read-only" : settings.sandbox),
+            "approvalPolicy": .string(request.noTools ? "untrusted" : settings.approvalPolicy),
         ]
+        if request.noTools {
+            let config = try await client.request("config/read", .object(["cwd": .string(request.cwd.path), "includeLayers": .bool(false)]))
+            thread["config"] = Self.summaryConfig(config["config"])
+            thread["ephemeral"] = .bool(true)
+            thread["baseInstructions"] = .string("You summarize the supplied conversation. Do not call tools or read any files. Return only the requested summary.")
+        }
         if let model = request.model { thread["model"] = .string(model) }
         let threadID: String
         if let session = request.session {
@@ -110,7 +116,7 @@ public struct CodexAgent: Agent {
                     try client.respond(id, error: "unsupported request: \(method)")
                     continue
                 }
-                let verdict = await request.review?(call) ?? .allowed
+                let verdict = request.noTools ? ToolVerdict.denied("Summarization only; do not use tools.") : await request.review?(call) ?? .allowed
                 try client.respond(id, result: CodexTranslator.reply(to: method, params: params, allow: verdict.allow))
                 continue
             }
@@ -122,6 +128,18 @@ public struct CodexAgent: Agent {
         }
         try Task.checkCancellation()
         throw AgentError(message: "codex closed before the turn ended")
+    }
+
+    /// A summary needs only the supplied text, including when the user's normal profile has MCPs.
+    static func summaryConfig(_ current: JSONValue?) -> JSONValue {
+        var config: [String: JSONValue] = ["web_search": .string("disabled")]
+        for feature in ["apps", "shell_tool", "unified_exec", "multi_agent", "browser_use", "computer_use"] {
+            config["features.\(feature)"] = .bool(false)
+        }
+        for name in current?["mcp_servers"]?.object?.keys ?? Dictionary<String, JSONValue>().keys {
+            config["mcp_servers.\(name).enabled"] = .bool(false)
+        }
+        return .object(config)
     }
 
     /// The katus MCP server as `-c` overrides. Its tools only reach the memory, so they are

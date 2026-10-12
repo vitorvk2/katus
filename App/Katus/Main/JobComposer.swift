@@ -67,7 +67,13 @@ struct JobComposer: View {
                         .frame(minHeight: Self.rowHeight)
                     // The agent is chosen when a turn starts; mid-turn the message goes to the one at work.
                     if !isRunning {
-                        DestinationPicker(selection: $destination)
+                        DestinationPicker(selection: Binding(get: { destination }, set: { chosen in
+                            destination = chosen
+                            Task {
+                                do { try await model.setDestination(chosen, jobID: jobID) }
+                                catch { self.error = error.localizedDescription }
+                            }
+                        }))
                             .frame(height: Self.rowHeight)
                         if destination?.takesEffort == true {
                             EffortPicker(effort: $effort)
@@ -91,7 +97,11 @@ struct JobComposer: View {
         .padding(.horizontal, 22)
         .padding(.bottom, 16)
         .padding(.top, 8)
-        .task(id: jobID) { effort = model.job(jobID)?.effort }
+        .task(id: jobID) {
+            effort = model.job(jobID)?.effort
+            destination = model.job(jobID)?.preferredDestination
+        }
+        .onChange(of: model.job(jobID)?.preferredDestination) { _, choice in destination = choice }
     }
 
     private func run(_ command: SlashCommand) {
@@ -146,8 +156,7 @@ struct JobComposer: View {
                     try await model.message(typed, jobID: jobID, run: nil, delegated: false, attachments: currentAttachments)
                 } else {
                     try await model.submit(typed, continuing: jobID, destination: destination, attachments: currentAttachments,
-                                           setsEffort: destination?.takesEffort == true, effort: effort)
-                    destination = nil
+                                           setsEffort: destination?.takesEffort == true, effort: effort, setsDestination: true)
                 }
                 text = ""
                 attachments.removeAll()

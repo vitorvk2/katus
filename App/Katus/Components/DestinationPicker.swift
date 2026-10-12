@@ -3,13 +3,14 @@ import SwiftUI
 
 /// Automatic (the gatekeeper decides) or a specific agent.
 struct DestinationPicker: View {
+    @Environment(AppModel.self) private var model
     @Binding var selection: Destination?
 
     var body: some View {
         Menu {
             Button("Automatic", systemImage: "point.3.connected.trianglepath.dotted", action: chooseAutomatic)
             Divider()
-            ForEach(Destination.allCases, id: \.self) { destination in
+            ForEach(model.availableDestinations, id: \.self) { destination in
                 Button {
                     selection = destination
                 } label: {

@@ -7,6 +7,21 @@ struct OnDeviceSection: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        Section("Apple Intelligence") {
+            Toggle("Block Apple Intelligence in conversations", isOn: Binding(
+                get: { !agents.appleConversations },
+                set: { agents.appleConversations = !$0 }
+            ))
+            .accessibilityHint("When on, Apple Intelligence cannot answer or summarize conversations. Routing and transcription remain available.")
+            if !agents.appleConversations {
+                Label("Blocked for conversations", systemImage: "hand.raised.fill")
+                    .font(.callout)
+            }
+            Text("Apple remains available for the gatekeeper and transcription. Blocking also prevents automatic replies, fallback replies and conversation summaries from using Apple Intelligence.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+
         Section {
             Toggle(isOn: $agents.localModels) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -46,6 +61,8 @@ struct OnDeviceSection: View {
     private var footer: String {
         agents.localModels
             ? "If the model you pick is unavailable, the other takes over. Gemma picked the right agent in 30 of 30 test requests, Apple in 27."
-            : "Katus does not touch oMLX. Apple Intelligence routes, transcribes and answers local and private requests; memory search uses text only."
+            : agents.appleConversations
+                ? "Katus does not touch oMLX. Apple Intelligence routes, transcribes and answers local and private requests; memory search uses text only."
+                : "Apple handles routing and transcription. Conversations use your enabled cloud agents; private conversations need a local agent enabled. Memory search uses text only."
     }
 }

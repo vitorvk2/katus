@@ -78,7 +78,7 @@ public final class MCPServer: @unchecked Sendable {
         case "ping":
             return reply(.object([:]))
         case "tools/list":
-            return reply(.object(["tools": .array(Self.tools + (orchestrates ? Self.orchestratorTools : []))]))
+            return reply(.object(["tools": .array(Self.tools(for: jobID) + (orchestrates ? Self.orchestratorTools : []))]))
         case "tools/call":
             let name = message["params"]?["name"]?.string ?? ""
             let arguments = message["params"]?["arguments"] ?? .object([:])
@@ -100,12 +100,30 @@ public final class MCPServer: @unchecked Sendable {
 
     // MARK: Tools
 
+    /// The export location is in the tool itself too, including for sessions resumed after an update.
+    static func tools(for jobID: String?) -> [JSONValue] {
+        tools.map { tool in
+            guard let jobID, tool["name"]?.string == "telegram_send_file", var definition = tool.object else { return tool }
+            definition["description"] = .string((tool["description"]?.string ?? "")
+                + " This job's exports directory: " + TelegramFiles.exports(jobID: jobID).path)
+            return .object(definition)
+        }
+    }
+
     static func schema(_ properties: [String: JSONValue], required: [String]) -> JSONValue {
         .object(["type": .string("object"), "properties": .object(properties),
                  "required": .array(required.map { .string($0) })])
     }
 
     static let tools: [JSONValue] = [
+        .object([
+            "name": .string("telegram_send_file"),
+            "description": .string("Send an exported photo, video, audio or document to the owner of the current Telegram conversation. Only its active main agent can use this. Save the file in the Telegram exports folder provided in your instructions first. Maximum 50 MB. The engine chooses the media type and retries delivery."),
+            "inputSchema": schema([
+                "path": .object(["type": .string("string"), "description": .string("Absolute path to the file inside this conversation's Telegram exports folder.")]),
+                "caption": .object(["type": .string("string"), "description": .string("Optional Markdown caption, at most 1024 UTF-16 units after formatting.")]),
+            ], required: ["path"]),
+        ]),
         .object([
             "name": .string("memory_search"),
             "description": .string("Search the user's notes (their Obsidian vault), what agents learned before, and summaries of earlier jobs. Returns matching sections with a reference to open."),
@@ -265,6 +283,17 @@ public final class MCPServer: @unchecked Sendable {
             request.path = reference
             request.jobID = jobID
             return try await engine(request).text ?? ""
+
+        case "telegram_send_file":
+            guard let jobID, let runID, let path = arguments["path"]?.string else {
+                throw KatusError("A current Telegram job, main run and file path are required.")
+            }
+            var request = Request(op: .sendTelegramFile)
+            request.jobID = jobID
+            request.runID = runID
+            request.path = path
+            request.text = arguments["caption"]?.string
+            return try await engine(request).text ?? "File queued."
 
         case "memory_write":
             guard let title = arguments["title"]?.string, let content = arguments["content"]?.string else {

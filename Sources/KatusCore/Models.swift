@@ -63,6 +63,8 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
     public var isPrivate: Bool
     public var cwd: String?
     public var lastDestination: Destination?
+    /// Explicit choice for this conversation; nil keeps automatic routing.
+    public var preferredDestination: Destination?
     public var capsule: String?
     /// Set while a code job runs in its own git worktree.
     public var worktree: Worktree?
@@ -302,4 +304,14 @@ public enum ReasoningEffort: String, Codable, Sendable, CaseIterable {
 extension Destination {
     /// Whether a job sent to it can be given an effort.
     public var takesEffort: Bool { self == .claude || self == .conductor || self == .codex || self == .agy }
+}
+
+extension Job {
+    mutating func applyAgentChoice(destination: Destination?, setsDestination: Bool, text: String) {
+        if let choice = Rules.analyze(text).forced ?? destination {
+            preferredDestination = choice
+        } else if setsDestination {
+            preferredDestination = nil
+        }
+    }
 }

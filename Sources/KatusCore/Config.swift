@@ -109,6 +109,7 @@ public struct Config: Codable, Sendable {
     public var signingIdentity: String
     public var profile: String
     public var vocabulary: [String]
+    public var telegram = TelegramSettings()
     public var backup: Backup
 
     public static let defaults = Config(

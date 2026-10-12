@@ -9,7 +9,7 @@ public struct KatusToolbox: Sendable {
 
     public init(jobID: String, run: String, personal: Bool) {
         server = MCPServer(jobID: jobID, runID: run, personal: personal)
-        definitions = MCPServer.tools
+        definitions = MCPServer.tools(for: jobID)
     }
 
     public func call(_ name: String, _ arguments: JSONValue) async -> String {

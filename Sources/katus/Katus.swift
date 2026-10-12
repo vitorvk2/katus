@@ -11,7 +11,7 @@ struct Katus: AsyncParsableCommand {
         subcommands: [
             Ask.self, Jobs.self, Show.self, Cancel.self, Status.self, Decisions.self, Correct.self,
             Approve.self, Deny.self, Answer.self, Tell.self, Rules.self, GuardCommand.self, Changes.self, Merge.self, PullRequest.self, Discard.self,
-            Memory.self, MCP.self, Daemon.self, Install.self, Uninstall.self, BackupCommand.self, Compact.self, Delete.self, Restore.self, ScheduleCommand.self, SandboxCommand.self,
+            Memory.self, MCP.self, Daemon.self, Install.self, Uninstall.self, BackupCommand.self, Compact.self, Delete.self, Restore.self, ScheduleCommand.self, SandboxCommand.self, TelegramCommand.self,
         ],
         defaultSubcommand: Ask.self
     )
@@ -68,8 +68,12 @@ struct Ask: AsyncParsableCommand {
         // A continued job keeps its own folder unless -C names one.
         if (job == nil && !continueLatest) || directory != nil { request.cwd = workingDirectory() }
         if let agent {
-            guard let destination = Destination(alias: agent) else { throw ValidationError("Unknown agent: \(agent)") }
-            request.destination = destination
+            if agent.lowercased() == "automatic" {
+                request.setsDestination = true
+            } else {
+                guard let destination = Destination(alias: agent) else { throw ValidationError("Unknown agent: \(agent)") }
+                request.destination = destination
+            }
         }
         if let effort {
             guard let level = ReasoningEffort(rawValue: effort.lowercased()) else {

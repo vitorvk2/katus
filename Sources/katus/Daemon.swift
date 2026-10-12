@@ -32,6 +32,7 @@ struct Daemon: AsyncParsableCommand {
             await engine.warmUp()
             Log.info("gatekeeper ready (\(config.models.gatekeeper))")
         }
+        await engine.startTelegram()
         // A handler, not SIG_IGN: an ignored signal stays ignored in what the terminals start.
         signal(SIGTERM) { _ in }
         let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
@@ -145,6 +146,7 @@ struct Install: ParsableCommand {
         }
         let target = LaunchAgent.installedBinary
         try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try RuntimeResources.install(beside: target)
         if source.standardizedFileURL != target.standardizedFileURL {
             if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
             try fm.copyItem(at: source, to: target)

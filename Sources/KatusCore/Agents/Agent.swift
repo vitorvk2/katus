@@ -152,7 +152,7 @@ public struct AgentRequest: Sendable {
     public var history: [ChatMessage]
     /// JSON schema for structured output (Claude only).
     public var jsonSchema: String?
-    /// Disables every tool for this run (Claude only).
+    /// Claude disables tools; Codex uses a read-only ephemeral thread and denies tool approval requests.
     public var noTools: Bool
     /// Long-term memory tools (Claude and Codex).
     public var tools: KatusTools?
