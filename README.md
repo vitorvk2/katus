@@ -63,3 +63,7 @@ The [guide](docs/guide.md) covers routing, worktrees, schedules, Docker, Telegra
 ```sh
 swift test    # needs Xcode's toolchain
 ```
+
+## License
+
+[MIT](LICENSE)
