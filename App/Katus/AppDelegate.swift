@@ -64,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    /// `katus://ask?text=...` opens the panel with the text; add `&send=1` to send it right away.
+    /// `katus://ask?text=...` opens the panel with the text. Any page can open a link, so only the user sends it.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "katus" {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -99,7 +99,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let text = items.first { $0.name == "text" }?.value ?? ""
             panel.show()
             panel.session.text = text
-            if items.contains(where: { $0.name == "send" && $0.value == "1" }) { panel.send() }
         }
     }
 }
