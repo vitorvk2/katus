@@ -364,7 +364,7 @@ katus memory forget 3
   that way. Each agent gets a tile with its transcript in a terminal, its model, effort and time,
   the requests waiting for you, and a line to message it while it works. Terminals of the job sit
   next to them, live (SwiftTerm); finished sessions can be taken over by hand in a terminal tile.
-- **Elsewhere**: menu bar item, Services menu ("Send to Katus"), `katus://ask?text=...&send=1`,
+- **Elsewhere**: menu bar item, Services menu ("Send to Katus"), `katus://ask?text=...` (fills the panel, you send it),
   and an "Ask Katus" shortcut for Shortcuts and Siri.
 
 Build it with Xcode 27 (the project is generated from `App/project.yml`; Debug builds use the
@@ -376,8 +376,8 @@ cd App && xcodegen generate && open Katus.xcodeproj
 ```
 
 Selected text and window titles need Accessibility permission (Settings > Context > Allow access).
-Set your team under Signing & Capabilities so macOS keeps the microphone and Accessibility
-permissions across builds.
+Set your team with `export KATUS_TEAM=<team id>` before `xcodegen generate` (or under Signing &
+Capabilities) so macOS keeps the microphone and Accessibility permissions across builds.
 
 ## Install
 
